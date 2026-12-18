@@ -1,0 +1,395 @@
+---
+title: "Prey field border alignment - shift test of the individual specialisation index"
+author: "Manuela Bizzozzero"
+date: "`r Sys.Date()`"
+output:
+  html_document: default
+subtitle: "TH=0.4, Min=10, 98-24, all groups"
+knit: (function(inputFile, encoding) rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(dirname(inputFile), "../renders"), output_file = "3_BorderAlignment_ShiftTest.html"))
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+knitr::opts_chunk$set(fig.path = "../output/3_BorderAlignment_ShiftTest/chunk_plots/")
+out_dir <- "../output/3_BorderAlignment_ShiftTest/"   # all outputs of this script go here
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+in_dir <- "../output/1_ForagingNicheFidelity/"   # foraging surveys and S_I per individual (script 1)
+TH = 0.4
+n_null = 999                         # valid placements per individual
+B = 9999                             # draws / permutations / bootstrap replicates for the gulf-level tests
+shifts_km = c(1, 2, 5)               # local shifts of the centroid
+tolerances = c(0, 0.10, 0.25)        # max. proportion of points allowed outside the core study area (KDE90)
+set.seed(42)
+use_saved_results <- TRUE        # TRUE: load the saved shift test results (Border_shift_results_TH0.4.rds) if the file exists; otherwise all placements are drawn
+```
+
+# Summary
+
+This script is part of the analyses of Bizzozzero et al., *Environmental DNA reveals individual specialisation, social assortment, and site fidelity across a marine heatwave in dolphins*. It tests whether foraging areas follow prey field borders with a spatially explicit null model (Results; SI Section S1, Fig. S6, Table S1).
+
+Individuals use few prey fields (low WIC) even though dolphins can easily cross from one prey field into another. This could mean that the areas individuals are faithful to **follow the prey field borders**. It could also simply be a side effect of compact foraging areas lying inside large prey field patches: an area of the same size placed anywhere would then also fall mostly within one prey field.
+
+The specialisation null of the main analysis (prey fields shuffled among all surveys of a reference period) removes all spatial structure, so it cannot separate these two explanations. Here we keep the spatial structure.
+
+**Shift test of the individual specialisation index.** We test the specialisation index S_I exactly as it is calculated in the main analysis: per individual, from all its foraging surveys 1998-2024 (one per day, at least 10 surveys), divided by the TNW of its gulf. For every individual we take all its real foraging locations and move them as one rigid unit. Shape, size and spread of the point set stay the same. The set is rotated by a random angle around its centroid, and the centroid is moved either
+
+- **global**: to a random location within the core study area (KDE90) of that gulf, or
+- **local**: exactly 1, 2 or 5 km in a random direction (same general area, different alignment with the borders).
+
+Each shifted location takes its prey field from the map of the reference period of the real survey, so a survey from the 2002 reference period is matched with the 2002 map and a survey from the 2021 reference period with the 2021 map. The S_I of the shifted set (WIC of all shifted locations divided by the same TNW) is then compared with the real S_I. If borders do not matter, about half of the shifted placements should be as specialised as the real one. If foraging areas follow prey field borders, the real placement is more specialised than most shifted placements.
+
+**Why the overall S_I and not S_I per reference period.** S_I per reference period would rest on few foraging surveys per individual and period and would be noisy (the same reason why the stability analysis uses the predominant prey field rather than S_I per period). We therefore test the overall S_I that is reported in the main analysis, with each individual as one unit. The prey field maps of the different reference periods are still used: every shifted location takes its prey field from the map of the reference period of its real survey.
+
+**Main setting and sensitivity settings.** The main setting is a shift of 2 km with at most 10% of the shifted locations outside the core study area. Shifts of 1 and 5 km, placements at random positions within the core study area, and tolerances of 0% and 25% are sensitivity settings.
+
+**Inference.** Each individual is one unit, as in the main analysis.
+
+- **Per individual:** permutation p-value = (number of shifted placements with S_I ≤ real S_I + 1) / (number of placements + 1), from 999 valid placements.
+- **Per gulf, expected mean S_I:** if foraging areas ignored prey field borders, the expected mean S_I is obtained by drawing one valid shifted placement per individual and averaging, repeated 9,999 times. This gives a 95% interval of the mean under the null and a one-sided p-value for the observed mean.
+- **Per gulf, share of individuals:** number of individuals whose real S_I is lower than the mean S_I of their shifted placements (sign test), and a 95% bootstrap interval of the mean border effect (real − shifted S_I), resampling individuals (9,999 replicates).
+- **Between gulfs:** the difference in the mean border effect is tested by permuting gulf labels among individuals (9,999 permutations).
+
+**Prey field maps and core study area.** As in the main analysis (Fig. 1), cells with an assignment probability below TH = 0.4 are unassigned. Real foraging surveys in such cells have no prey field and are not part of the data, so shifted points falling in them are treated like land. The core study area is the 90% kernel density estimate (KDE90) of all surveys per gulf, i.e. the well-surveyed area used for the prey field coverages of Fig. 1. A placement is valid if all its points fall on assigned prey field cells and at most a given proportion (0%, 10%, 25%) falls outside the core study area.
+
+```{r packages and maps}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(terra)
+library(sf)
+ClusterPalette_ge<-colorRampPalette(c("#D8B88A", "#338C6B", "#260C51", "#1F78B4", "#76D7C4"))
+zone_cols <- setNames(ClusterPalette_ge(5), 1:5)
+labels= c("1" = "A", "2" = "B", "3" = "C", "4" = "D", "5" = "E")
+ref_years <- c(2002, 2010, 2014, 2016, 2021)
+
+# Prey field maps per reference period
+map_files <- c(file.path("../data/maps/prey_fields_2002_2016", paste0("predicted_clusters_ge_", ref_years[1:4], ".tif")),
+               "../data/maps/prey_fields_2021/predicted_clusters_ge.tiff")
+maps <- rast(map_files); names(maps) <- ref_years
+# Assignment probabilities: cells with MaxProb < TH are unassigned (as in Fig. 1)
+maxprob <- rast(c(file.path("../data/maps/prey_fields_2002_2016", paste0("MaxProb_ge_", ref_years[1:4], ".tiff")),
+                  "../data/maps/prey_fields_2021/MaxProb_ge.tiff"))
+zone_vals <- values(maps)            # cells x reference periods
+zone_vals[values(maxprob) < TH] <- NA
+```
+
+# 1. Data
+
+```{r data}
+# Foraging surveys used for S_I in the main analysis (non-calves, known individuals, known prey field,
+# one survey per individual and day, individuals with at least 10 foraging surveys)
+data_SI <- read.csv(paste0(in_dir, "compiled_data_Foraging_TH", TH, "_obs_min10_98_allgrp_newPerm.csv"))
+data_SI %>% group_by(project) %>% dplyr::summarise(individuals = n_distinct(ID_project), surveys = n())
+
+# Column of the prey field map that belongs to each survey (reference period)
+data_SI$per_idx <- match(as.character(data_SI$Ref_Year), as.character(ref_years))
+data_SI$cell <- cellFromXY(maps, as.matrix(data_SI[, c("longitude", "latitude")]))
+
+# Check: prey field of the real surveys read from the thresholded maps = prey field used for S_I
+mean(zone_vals[cbind(data_SI$cell, data_SI$per_idx)] == data_SI$biotic_zone, na.rm = TRUE)
+
+# Core study area: KDE90 of all surveys per gulf (as in Fig. 1); cells whose centre lies in the polygon
+kde <- list(`1` = st_read("../data/maps/kde90/kde_90_Ea_98/kde_90_Ea_98.shp", quiet = TRUE),
+            `2` = st_read("../data/maps/kde90/kde_90_We_98/kde_90_We_98.shp", quiet = TRUE))
+kde_cells <- lapply(kde, function(p) which(!is.na(values(rasterize(vect(st_transform(p, crs(maps))), maps[[1]])))))
+sapply(kde_cells, length)
+
+# TNW (Shannon) per gulf, as in the main analysis
+TNW_gulf <- data_SI %>% dplyr::count(project, biotic_zone) %>%
+  group_by(project) %>%
+  dplyr::summarise(TNW_sh = -sum((n / sum(n)) * log(n / sum(n))), .groups = "drop")
+TNW_gulf
+tnw_of <- function(project) TNW_gulf$TNW_sh[TNW_gulf$project == project]
+
+# One unit per individual: all its foraging surveys
+units <- data_SI %>% group_by(ID_project) %>% group_split()
+length(units)
+
+# Spread of the foraging locations (radius of gyration, km) to put the shift distances in context
+spread <- map_dfr(units, function(u) {
+  xy <- as.matrix(u[, c("longitude", "latitude")])
+  tibble(project = u$project[1], rg_km = sqrt(mean(rowSums(sweep(xy, 2, colMeans(xy))^2))) / 1000)
+})
+spread %>% group_by(project) %>%
+  dplyr::summarise(median_rg_km = median(rg_km), q25 = quantile(rg_km, 0.25), q75 = quantile(rg_km, 0.75))
+```
+
+# 2. Shift test
+
+```{r shift functions}
+wic <- function(z) { p <- tabulate(z, 5) / length(z); p <- p[p > 0]; -sum(p * log(p)) }
+
+# Valid shifted placements of one individual.
+# Every point keeps the reference period of its real survey and takes its prey field from that map.
+# A placement is valid only if ALL points fall on mapped water cells (land and cells outside the
+# map, and cells with assignment probability < TH, are NA and rejected) and at most `tol` of the points fall
+# outside the core study area (KDE90).
+# Returns the coordinates (X, Y: points x placements) and prey fields (z) of the valid placements.
+make_placements <- function(u, mode, d_km, tol, n_keep, batch = 2000, max_batches = 30) {
+  xy <- as.matrix(u[, c("longitude", "latitude")])
+  k <- nrow(xy)
+  per_idx <- u$per_idx
+  in_fp <- logical(ncell(maps)); in_fp[kde_cells[[as.character(u$project[1])]]] <- TRUE
+  fp_xy <- xyFromCell(maps, kde_cells[[as.character(u$project[1])]])
+  c0 <- colMeans(xy); d <- sweep(xy, 2, c0)
+  X_ok <- Y_ok <- z_ok <- matrix(numeric(0), nrow = k, ncol = 0); b <- 0
+  while (ncol(z_ok) < n_keep && b < max_batches) {
+    b <- b + 1
+    theta <- runif(batch, 0, 2 * pi)
+    if (mode == "global") {
+      s <- sample.int(nrow(fp_xy), batch, replace = TRUE)
+      cx <- fp_xy[s, 1] + runif(batch, -250, 250); cy <- fp_xy[s, 2] + runif(batch, -250, 250)
+    } else {
+      a <- runif(batch, 0, 2 * pi)
+      cx <- c0[1] + d_km * 1000 * cos(a); cy <- c0[2] + d_km * 1000 * sin(a)
+    }
+    # k x batch matrices of shifted coordinates
+    X <- outer(d[, 1], cos(theta)) - outer(d[, 2], sin(theta)) + rep(cx, each = k)
+    Y <- outer(d[, 1], sin(theta)) + outer(d[, 2], cos(theta)) + rep(cy, each = k)
+    cells <- matrix(cellFromXY(maps, cbind(as.vector(X), as.vector(Y))), nrow = k)
+    # prey field of each shifted point from the map of its own reference period
+    z <- matrix(zone_vals[cbind(as.vector(cells), rep(per_idx, batch))], nrow = k)
+    on_map <- colSums(is.na(z)) == 0
+    out <- colMeans(matrix(!in_fp[cells], nrow = k))
+    ok <- which(on_map & !is.na(out) & out <= tol)
+    if (length(ok) > 0) {
+      X_ok <- cbind(X_ok, X[, ok, drop = FALSE]); Y_ok <- cbind(Y_ok, Y[, ok, drop = FALSE])
+      z_ok <- cbind(z_ok, z[, ok, drop = FALSE])
+    }
+  }
+  keep <- seq_len(min(ncol(z_ok), n_keep))
+  list(X = X_ok[, keep, drop = FALSE], Y = Y_ok[, keep, drop = FALSE], z = z_ok[, keep, drop = FALSE])
+}
+
+# Shift test of one individual
+shift_null <- function(u, mode, d_km, tol, n_null) {
+  k <- nrow(u)
+  pl <- make_placements(u, mode, d_km, tol, n_keep = n_null)
+  wic_null <- as.numeric(apply(pl$z, 2, wic))
+  w_obs <- wic(as.integer(as.character(u$biotic_zone)))
+  tnw <- tnw_of(u$project[1])
+  tibble(ID_project = u$ID_project[1], project = u$project[1], n = k,
+         mode = ifelse(mode == "global", "global", paste0(d_km, " km")), tolerance = tol,
+         WIC_obs = w_obs, WIC_null = mean(wic_null), n_null = length(wic_null),
+         TNW = tnw, SI_obs = w_obs / tnw, SI_null = mean(wic_null) / tnw,
+         SI_main = u$SI_sh[1],
+         # share of shifted placements more specialised than the real one (ties count half)
+         prop_null_purer = mean(wic_null < w_obs) + 0.5 * mean(wic_null == w_obs),
+         # one-sided permutation p-value for this individual
+         p_unit = (sum(wic_null <= w_obs) + 1) / (length(wic_null) + 1),
+         SI_null_draws = list(wic_null / tnw))
+}
+```
+
+```{r run shift test}
+settings <- expand_grid(mode = c("global", rep("local", length(shifts_km))), tol = tolerances) %>%
+  mutate(d_km = rep(c(NA, shifts_km), each = length(tolerances)))
+res_file <- paste0(out_dir, "Border_shift_results_TH", TH, ".rds")
+if (use_saved_results && file.exists(res_file)) {
+  shift_res <- readRDS(res_file)
+} else {
+  shift_res <- pmap_dfr(settings, function(mode, tol, d_km) {
+    map_dfr(units, shift_null, mode = mode, d_km = d_km, tol = tol, n_null = n_null)
+  })
+  shift_res$mode <- factor(shift_res$mode, levels = c(paste(shifts_km, "km"), "global"))
+  saveRDS(shift_res, res_file)   # includes the null S_I of every placement
+  write.csv(dplyr::select(shift_res, -SI_null_draws), paste0(out_dir, "Border_shift_results_TH", TH, ".csv"), row.names = FALSE)
+}
+
+# Check: the real S_I here is the S_I of the main analysis
+summary(shift_res$SI_obs - shift_res$SI_main)
+
+# How many individuals got enough valid placements?
+shift_res %>% group_by(project, mode, tolerance) %>%
+  dplyr::summarise(individuals = n(), median_valid = median(n_null), lt_20_valid = sum(n_null < 20), .groups = "drop") %>%
+  print(n = 30)
+```
+
+# 3. Results
+
+Only individuals with at least 20 valid placements are used.
+
+* **n_ind**: number of individuals
+* **SI_obs / SI_null**: mean S_I of the real foraging locations and expected mean S_I of the shifted placements
+* **null_lo / null_hi**: 95% interval of the mean S_I expected if foraging areas ignored prey field borders (one shifted placement drawn per individual, 9,999 times)
+* **p_gulf**: one-sided p-value for the observed mean S_I against this null distribution
+* **SI_reduction**: 1 - SI_obs / SI_null, how much more specialised the real foraging locations are (identical in WIC)
+* **effect / effect_lo / effect_hi**: mean border effect (real - shifted S_I) and its 95% bootstrap interval (individuals resampled)
+* **k_ind_purer / share_ind_purer / p_sign**: number and share of individuals whose real S_I is lower than the mean S_I of their shifted placements, and sign test
+* **median_prop_null_purer**: median share of shifted placements that are more specialised than the real one (0.5 = borders do not matter)
+* **prop_units_p05**: share of individuals with a permutation p-value < 0.05
+
+```{r results}
+res <- shift_res %>% filter(n_null >= 20) %>%
+  mutate(effect = SI_obs - SI_null)            # border effect per individual (negative = real more specialised)
+
+gulf_tests <- function(d) {
+  # null: one random valid placement per individual, averaged across individuals, B times
+  lens <- lengths(d$SI_null_draws); n <- nrow(d)
+  all_draws <- unlist(d$SI_null_draws); start <- cumsum(c(0, head(lens, -1)))
+  idx <- matrix(floor(runif(n * B) * rep(lens, B)) + rep(start, B) + 1, nrow = n)   # individuals x B
+  nm <- colMeans(matrix(all_draws[idx], nrow = n))
+  # bootstrap of the mean border effect, resampling individuals
+  boot <- replicate(B, mean(sample(d$effect, replace = TRUE)))
+  tibble(n_ind = n,
+         SI_obs = mean(d$SI_obs), SI_null = mean(nm),
+         null_lo = quantile(nm, 0.025), null_hi = quantile(nm, 0.975),
+         p_gulf = (sum(nm <= mean(d$SI_obs)) + 1) / (B + 1),
+         SI_reduction = 1 - mean(d$SI_obs) / mean(nm),
+         effect = mean(d$effect),
+         effect_lo = quantile(boot, 0.025), effect_hi = quantile(boot, 0.975),
+         k_ind_purer = sum(d$effect < 0),
+         share_ind_purer = mean(d$effect < 0),
+         p_sign = binom.test(sum(d$effect < 0), n)$p.value,
+         median_prop_null_purer = median(d$prop_null_purer),
+         prop_units_p05 = mean(d$p_unit < 0.05))
+}
+
+set.seed(42)
+shift_summary <- res %>% group_by(project, mode, tolerance) %>%
+  group_modify(~ gulf_tests(.x)) %>% ungroup() %>%
+  mutate(across(where(is.double), ~ signif(.x, 3)))
+print(shift_summary, n = 50, width = Inf)
+# SI Table S1 (main setting) and all settings
+write.csv(shift_summary, paste0(out_dir, "Border_shift_summary_TH", TH, ".csv"), row.names = FALSE)
+
+# Is the border effect stronger in the Western than in the Eastern Gulf?
+# Gulf labels permuted among individuals, B times
+gulf_comparison <- res %>% group_by(mode, tolerance) %>%
+  group_modify(function(d, key) {
+    obs_diff <- mean(d$effect[d$project == 2]) - mean(d$effect[d$project == 1])
+    perm_diff <- replicate(B, { g <- sample(d$project); mean(d$effect[g == 2]) - mean(d$effect[g == 1]) })
+    tibble(effect_west = mean(d$effect[d$project == 2]),
+           effect_east = mean(d$effect[d$project == 1]),
+           difference = obs_diff,
+           p_perm = (sum(perm_diff <= obs_diff) + 1) / (B + 1))
+  }) %>% ungroup() %>%
+  mutate(across(where(is.double), ~ signif(.x, 3)))
+print(gulf_comparison, n = 20, width = Inf)
+write.csv(gulf_comparison, paste0(out_dir, "Border_shift_gulf_comparison_TH", TH, ".csv"), row.names = FALSE)
+```
+
+### Supplementary diagnostic: all shift distances and tolerances
+
+```{r plot results}
+shift_plot <- res %>%
+  mutate(project = factor(project, levels = c(2, 1), labels = c("Western Gulf", "Eastern Gulf")),
+         tolerance = factor(paste0(tolerance * 100, "% outside"), levels = paste0(tolerances * 100, "% outside"))) %>%
+  ggplot(aes(x = mode, y = prop_null_purer, fill = tolerance)) +
+  geom_hline(yintercept = 0.5, linetype = "dashed") +
+  geom_boxplot(outlier.size = 0.3, alpha = 0.8) +
+  scale_fill_grey(start = 0.9, end = 0.5, name = "Tolerance outside KDE90") +
+  facet_wrap(~project) +
+  labs(x = "Shift of the foraging locations",
+       y = "Share of shifted placements\nmore specialised than the real one") +
+  theme_minimal()
+shift_plot
+png(paste0(out_dir, "Border_shift_", TH, ".png"), width = 9, height = 4, units = "in", res = 600)
+print(shift_plot)
+dev.off()
+```
+
+
+# 4. Figure
+
+**A, B**: one Western Gulf individual whose foraging surveys all fall into one reference period (so the map shown is the map used for all its points), with its real foraging locations (black) and three valid shifted placements (open symbols), shifted by 2 km (A) or to a random location in the core study area (B). The placements are drawn with `make_placements()`, the same function and validity rules as the test, so no placement falls on land or on unassigned cells. In B, the outlined cells are the core study area (KDE90) of that gulf; a placement needs at least 90% of its points in these cells.
+
+The local shifts (1, 2, 5 km) are of the same order as the spread of the foraging locations themselves (median radius of gyration 3.4 km in the Eastern Gulf and 4.0 km in the Western Gulf, see section 1), so the shifted area overlaps the real one and stays in the same general habitat. This is intended: it tests the alignment of the foraging area with the prey field borders, not a move to a different part of the gulf.
+**C**: difference between the real S_I and the mean S_I of the shifted placements for every individual (2 km, 10% tolerance). Negative values = the real foraging locations are more specialised than the same locations shifted. Labels give the mean real vs. shifted S_I per gulf and the gulf-level permutation p-value.
+**D**: median (and interquartile range) share of shifted placements that are more specialised than the real one, per shift distance (10% tolerance). 0.5 = borders do not matter.
+
+```{r border figure, fig.width = 10, fig.height = 9}
+library(cowplot)
+gulf_cols <- c("Western Gulf" = "#D55E00", "Eastern Gulf" = "#0072B2")
+
+# Coastline
+crs_utm <- "+proj=utm +zone=49 +south +ellps=GRS80 +units=m +no_defs"
+AUS <- st_read("../data/maps/coastline/AUS_complete.shp", quiet = TRUE) %>% st_transform(crs_utm)
+
+# Example individual: strongest Western Gulf example among the individuals whose foraging surveys
+# all fall into one reference period, so the prey field map shown is the one used for all its points
+one_period <- data_SI %>% group_by(ID_project) %>%
+  filter(n_distinct(Ref_Year) == 1) %>% dplyr::summarise(Ref_Year = first(Ref_Year))
+ex <- res %>% filter(mode == "2 km", tolerance == 0.10, project == 2) %>%
+  inner_join(one_period, by = "ID_project") %>%
+  arrange(prop_null_purer) %>% slice(1)
+u_ex <- units[[which(map_lgl(units, ~ .x$ID_project[1] == ex$ID_project))]]
+real_ex <- tibble(x = u_ex$longitude, y = u_ex$latitude)
+
+placements_df <- function(pl, n_show = 3) {
+  map_dfr(seq_len(min(n_show, ncol(pl$X))), ~ tibble(x = pl$X[, .x], y = pl$Y[, .x], placement = paste("placement", .x)))
+}
+set.seed(7)
+ex_local  <- placements_df(make_placements(u_ex, "local", 2, 0.10, n_keep = 3))
+ex_global <- placements_df(make_placements(u_ex, "global", NA, 0.10, n_keep = 3))
+
+example_map <- function(shifted, pad, title, bb = NULL, pt = 1) {
+  if (is.null(bb)) bb <- c(range(c(real_ex$x, shifted$x)) + c(-pad, pad), range(c(real_ex$y, shifted$y)) + c(-pad, pad))
+  map_df <- as.data.frame(crop(maps[[as.character(ex$Ref_Year)]], ext(bb)), xy = TRUE) %>%
+    setNames(c("x", "y", "zone"))
+  ggplot() +
+    geom_tile(data = map_df, aes(x, y, fill = factor(zone, levels = 1:5)), alpha = 0.55) +
+    geom_sf(data = st_crop(AUS, xmin = bb[1], xmax = bb[2], ymin = bb[3], ymax = bb[4]),
+            fill = "grey90", colour = "grey40", linewidth = 0.3) +
+    geom_point(data = shifted, aes(x, y, shape = placement), colour = "grey20", size = 1.6 * pt, stroke = 0.6) +
+    geom_point(data = real_ex, aes(x, y), colour = "black", size = 2 * pt) +
+    scale_fill_manual(values = zone_cols, labels = labels, name = "Prey field", drop = FALSE) +
+    scale_shape_manual(values = c(1, 2, 0), name = "Shifted") +
+    coord_sf(xlim = bb[1:2], ylim = bb[3:4], expand = FALSE, datum = NA) +
+    labs(title = title, x = NULL, y = NULL) +
+    theme_minimal(base_size = 10) + theme(plot.title = element_text(hjust = 0.5, size = 10))
+}
+pA <- example_map(ex_local, 2000, paste0("Shifted by 2 km (", ex$ID_project, ", ", ex$Ref_Year, ")"))
+# B shows the whole core study area (KDE90) of the gulf, so the relocation is visible
+fp_xy_ex <- xyFromCell(maps, kde_cells[[as.character(ex$project)]])
+bb_fp <- c(range(c(fp_xy_ex[, 1], ex_global$x, real_ex$x)) + c(-1500, 1500),
+           range(c(fp_xy_ex[, 2], ex_global$y, real_ex$y)) + c(-1500, 1500))
+pB <- example_map(ex_global, 0, "Moved to a random position in the core study area", bb = bb_fp, pt = 0.6) +
+  # outline of the KDE90 cells (placements need >= 90% of their points in these cells)
+  geom_tile(data = as.data.frame(fp_xy_ex), aes(x, y), fill = NA, colour = "grey15", linewidth = 0.08) +
+  theme(legend.position = "none")
+
+# C: difference between real and shifted S_I per individual (negative = real more specialised)
+res_main <- res %>% filter(mode == "2 km", tolerance == 0.10) %>%
+  mutate(gulf = factor(project, levels = c(2, 1), labels = c("Western Gulf", "Eastern Gulf")),
+         diff = SI_obs - SI_null)
+fmt_p <- function(p) ifelse(p < 0.001, "p < 0.001", paste("p =", signif(p, 2)))
+labC <- shift_summary %>% filter(mode == "2 km", tolerance == 0.10) %>%
+  mutate(gulf = factor(project, levels = c(2, 1), labels = c("Western Gulf", "Eastern Gulf")),
+         label = paste0("mean real ", sprintf("%.2f", SI_obs), " vs shifted ", sprintf("%.2f", SI_null), "\n", fmt_p(p_gulf)))
+pC <- ggplot(res_main, aes(x = gulf, y = diff, fill = gulf)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_violin(alpha = 0.4, colour = NA) +
+  geom_boxplot(width = 0.15, outlier.shape = NA, fill = "white") +
+  geom_text(data = labC, aes(x = gulf, y = max(res_main$diff) * 1.15, label = label), size = 3, inherit.aes = FALSE) +
+  scale_fill_manual(values = gulf_cols, guide = "none") +
+  labs(x = NULL, y = expression(atop(italic(S)[I]~"real −"~italic(S)[I]~"shifted (2 km)", "(negative = real more specialised)"))) +
+  theme_minimal(base_size = 10)
+
+# D: summary across shift distances
+sumD <- res %>% filter(tolerance == 0.10) %>%
+  mutate(gulf = factor(project, levels = c(2, 1), labels = c("Western Gulf", "Eastern Gulf")),
+         mode = factor(mode, levels = c(paste(shifts_km, "km"), "global"),
+                       labels = c(paste(shifts_km, "km"), "random\nposition"))) %>%
+  group_by(gulf, mode) %>%
+  dplyr::summarise(med = median(prop_null_purer), lo = quantile(prop_null_purer, 0.25),
+                   hi = quantile(prop_null_purer, 0.75), .groups = "drop")
+pD <- ggplot(sumD, aes(x = mode, y = med, colour = gulf)) +
+  geom_hline(yintercept = 0.5, linetype = "dashed") +
+  geom_pointrange(aes(ymin = lo, ymax = hi), position = position_dodge(width = 0.4)) +
+  scale_colour_manual(values = gulf_cols, name = NULL) +
+  scale_y_continuous(limits = c(0, 1)) +
+  labs(x = "Shift of the foraging locations",
+       y = "Share of shifted placements\nmore specialised than the real one") +
+  theme_minimal(base_size = 10) + theme(legend.position = "top")
+
+border_fig <- plot_grid(plot_grid(pA, pB, labels = c("A", "B"), rel_widths = c(1.25, 1)),
+                        plot_grid(pC, pD, labels = c("C", "D")),
+                        ncol = 1, rel_heights = c(1.1, 1))
+border_fig
+
+# SI Fig. S6
+ggsave(paste0(out_dir, "Fig_Border_alignment_", TH, ".png"), border_fig, width = 10, height = 9, dpi = 600, bg = "white")
+ggsave(paste0(out_dir, "Fig_Border_alignment_", TH, ".pdf"), border_fig, width = 10, height = 9)
+```

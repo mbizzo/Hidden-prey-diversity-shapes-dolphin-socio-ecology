@@ -1,0 +1,479 @@
+---
+title: "Individual specialisation index: sex and subpopulation"
+subtitle: "TH=0.4, Min=10, Shannon obs., 98-24, all group comp."
+author: "Manuela Bizzozzero"
+date: "`r Sys.Date()`"
+output: html_document
+knit: (function(inputFile, encoding) rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(dirname(inputFile), "../renders"), output_file = "2_SpecIndexStats.html"))
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(fig.path = "../output/2_SpecIndexStats/chunk_plots/")
+TH <- 0.4
+out_dir <- "../output/2_SpecIndexStats/"   # all outputs of this script go here
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+in_dir <- "../output/1_ForagingNicheFidelity/"   # S_I per individual (script 1)
+par(ask = FALSE)
+```
+
+# Summary
+This script is part of the analyses of Bizzozzero et al., *Environmental DNA reveals individual specialisation, social assortment, and site fidelity across a marine heatwave in dolphins*. It tests whether the individual specialisation index S_I differs between the sexes and the subpopulations (Results, Fig. 2), compares S_I before and after the 2011 marine heatwave (SI Section S3, Table S4) and tests the effect of age (SI Section S2, Table S2).
+
+```{r loading packages , warning = FALSE, message=FALSE}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(brms)
+library(cowplot)
+library(gghalves)   # half-violins in Fig. 2
+
+ClusterPalette_ge<-colorRampPalette(c("#D8B88A", "#338C6B", "#260C51", "#1F78B4", "#76D7C4"))
+
+```
+
+# 1. Load the data set
+
+```{r data-loading , warning = F}
+# load complete data set
+data<- read.csv(paste0(in_dir, "compiled_data_Foraging_TH", TH, "_obs_min10_98_allgrp_newPerm.csv"))
+head(data)
+data_r<- data[!is.na(data$SI_sh),]
+names(data_r)
+
+# add how many times an ind has been observed for later correction
+# calculate number of survey per indivdual
+sum_ind <- data_r %>% group_by(ID_project)%>% 
+  dplyr::summarize(IDtotal= n())
+
+mean_age<- data_r %>% group_by(ID_project)%>% dplyr::summarise(mean_age = mean(age, na.rm = T))
+hist(mean_age$mean_age)
+
+# construct individual data set
+ind_data <- data_r %>%
+  group_by(ID_project)%>%
+  dplyr::distinct(sex, is_sponger, project, predominant_biotic_zone, SI_sh, Class_sh)%>%
+  filter(sex != "unknown")%>% left_join(sum_ind)%>% left_join(mean_age)
+
+ind_data$sex <- as.factor(ind_data$sex)
+ind_data$project <- as.factor(ind_data$project)
+ind_data$is_sponger <- as.factor(ind_data$is_sponger)
+ind_data$Class_sim <- as.factor(ind_data$Class_sh)
+
+table(ind_data$sex,ind_data$project)
+```
+
+# 1. Analyse
+
+### 1.1 Data Exploration
+
+To find an appropriate modelling approach, we first investigated thd data distribution.
+The distribution appears multimodial. The specialists may show differences between sexes and projects, while the generalists may not. 
+
+```{r Data exploration , warning = F}
+plot(density(ind_data$SI_sh), ylim = c(0,7))
+hist(ind_data$SI_sh)
+
+ggplot(data = ind_data, aes (x = sex,y = SI_sh))+
+  geom_boxplot() + facet_grid(~project*is_sponger)
+
+ggplot(data = ind_data, aes (x = mean_age,y = SI_sh))+
+  geom_point()
+```
+
+### 1.2 Model Fitting and evaluation
+
+Model with sex and subpopulation (Fig. 2).
+
+```{r Model Fitting , warning = F}
+model_brm0 <- brm(
+  SI_sh | trunc(lb=0) ~ 1 + log(IDtotal),
+  family = gaussian(),
+  data = ind_data,
+  prior = c(
+    prior(normal(0, 10), class = "b"),
+    prior(normal(0, 10), class = "Intercept"),
+    prior(student_t(3, 0, 10), class = "sigma")),
+  chains = 4, iter = 2000, warmup = 1000, cores = 4, seed = 123)  
+
+save(model_brm0, file= paste0(out_dir, "SI_sh_model0_",TH,".Rdata"))
+
+
+model_brm <- brm(
+  SI_sh | trunc(lb=0) ~ project + sex + log(IDtotal),
+  family = gaussian(),
+  data = ind_data,
+  prior = c(
+    prior(normal(0, 10), class = "b"),
+    prior(normal(0, 10), class = "Intercept"),
+    prior(student_t(3, 0, 10), class = "sigma")),
+  chains = 4, iter = 2000, warmup = 1000, cores = 4, seed = 123)
+
+save(model_brm, file= paste0(out_dir, "SI_sh_model_",TH,".Rdata"))
+summary(model_brm)
+mod.comp1<- loo(model_brm0, model_brm) #, moment_match= T)
+mod.comp1
+bayes_R2(model_brm0)
+bayes_R2(model_brm)
+
+summary(model_brm)
+plot(model_brm, ask = FALSE)
+loo(model_brm) # checks for unusual residual that might drive the model
+pp_check(model_brm, nsamples = 100) 
+pp_check(model_brm, type = "scatter_avg")  # Residual vs. fitted values
+# There should be no clear pattern
+pp_check(model_brm, type = "loo_pit")  # LOO-PIT diagnostic plot
+# The plot should look uniform (not U-shaped or skewed)
+plot(marginal_effects(model_brm), points = TRUE, ask = FALSE)
+
+# Extract posterior samples
+posterior_samples <- posterior_samples(model_brm)
+
+# Compute p_posterior for each predictor
+p_posterior_random <- mean(posterior_samples$sd_IDtotal__Intercept > 0)
+p_posterior_project2 <- mean(posterior_samples$`b_project2` < 0)
+p_posterior_sexmale <- mean(posterior_samples$`b_sexmale` > 0)
+
+# Print results
+p_posterior_project2
+p_posterior_sexmale
+
+
+# Fig. 2
+marginal_effect_sex <- marginal_effects(model_brm, effects ="sex", points = T) 
+marginal_effect_sex <-marginal_effect_sex$sex
+
+# half-violins show the distribution of individual S_I
+sex_plot<-ggplot(marginal_effect_sex, aes(x = sex, y = estimate__)) + 
+  geom_half_violin(data = ind_data, aes(y = SI_sh), side = "r", fill = "skyblue", colour = NA, alpha = 0.5,
+                   trim = TRUE, nudge = 0.05) +
+  geom_half_point(data = ind_data, aes(y = SI_sh), side = "l", col = "skyblue", alpha = 0.4, range_scale = 0.4, size = 1.2) +
+  geom_point(color = "black", size = 4) + # Add points
+  geom_errorbar(aes(ymin = lower__, ymax = upper__), width = 0.15, size = 0.8) +  # Whiskers
+  theme_minimal() +
+  theme(axis.title.x = element_blank())+ 
+  labs(x = "Sex",
+       y = bquote(italic(S)[italic(I)]))
+
+conditional_effects_data <- conditional_effects(model_brm, effects = "project")
+conditional_effects_data <-conditional_effects_data$`project`
+
+conditional_effects_data$project <- factor(conditional_effects_data$project, levels = c("2", "1"))
+ind_data$project <- factor(ind_data$project,levels = c("2", "1")
+)
+proj_plot<-ggplot(conditional_effects_data, 
+        aes(x = project, y = estimate__)) +
+  geom_half_violin(data = ind_data, aes(y = SI_sh), side = "r", fill = "skyblue", colour = NA, alpha = 0.5,
+                   trim = TRUE, nudge = 0.05) +
+  geom_half_point(data = ind_data, aes(y = SI_sh), side = "l", col = "skyblue", alpha = 0.4, range_scale = 0.4, size = 1.2) +
+  geom_point(color = "black", size = 4) + 
+  geom_errorbar(aes(ymin = lower__, ymax = upper__), width = 0.15, size = 0.8) +  
+  theme_minimal() +
+  scale_x_discrete(labels = c("2" = "WG", "1" = "EG")) +
+  theme(axis.title.x = element_blank())+ 
+  labs(
+    x = "Project",
+    y = bquote(italic(S)[italic(I)]))
+
+proj_plot
+
+
+png(paste0(out_dir, "SI_stats_effectplot_", TH, ".png"), 
+    width = 9/1.2, height = 6/2, units = "in", res = 600)
+plot_grid(sex_plot, proj_plot, labels = c("A", "B"), label_size = 10, rel_widths = c(1, 1))
+dev.off()
+
+ind_data$project <- factor(ind_data$project,levels = c("1", "2"))
+conditional_effects_data$project <- factor(conditional_effects_data$project, levels = c("1", "2"))
+```
+
+### 1.3 Specialisation before and after the 2011 marine heatwave
+
+Prey fields at the dolphins' foraging locations changed after the 2011 marine heatwave, particularly in the eastern gulf. To assess whether the difference in specialisation between the subpopulations resulted from these changes, we recalculate S_I from the foraging surveys of the reference periods before the heatwave (2002 and 2010) and, for comparison, after the heatwave (2014, 2016 and 2021), and refit the model of section 1.2 to each version.
+
+- S_I = WIC / TNW (Shannon), as for the main analysis: WIC from the individual's proportions of foraging surveys per prey field, TNW from the proportions of all foraging surveys of the subpopulation, both within the reference periods of the version. Each survey carries the prey field of its own reference period.
+- An individual needs at least 10 foraging surveys (one per day) within the reference periods of the version.
+- Check: the version with all reference periods reproduces `SI_sh` of the data set.
+- In addition, the individuals with S_I both before and after the heatwave are compared directly (paired Wilcoxon test per subpopulation).
+
+```{r SI before and after heatwave, warning = F}
+# S_I per individual from the foraging surveys of a set of reference periods
+calc_SI <- function(d, years, label) {
+  d <- d %>% filter(Ref_Year %in% years, !is.na(biotic_zone))
+  keep <- d %>% dplyr::count(ID_project) %>% filter(n >= 10) %>% pull(ID_project)
+  d <- filter(d, ID_project %in% keep)
+  wic <- d %>% dplyr::count(ID_project, project, biotic_zone) %>%
+    group_by(ID_project, project) %>%
+    dplyr::summarise(WIC = -sum((n / sum(n)) * log(n / sum(n))), IDtotal = sum(n), .groups = "drop")
+  tnw <- d %>% dplyr::count(project, biotic_zone) %>% group_by(project) %>%
+    dplyr::summarise(TNW = -sum((n / sum(n)) * log(n / sum(n))), .groups = "drop")
+  wic %>% left_join(tnw, by = "project") %>%
+    mutate(SI = WIC / TNW, version = label) %>%
+    left_join(distinct(data_r, ID_project, sex), by = "ID_project")
+}
+SI_all  <- calc_SI(data_r, c(2002, 2010, 2014, 2016, 2021), "All reference periods")
+SI_pre  <- calc_SI(data_r, c(2002, 2010), "Before the heatwave (2002, 2010)")
+SI_post <- calc_SI(data_r, c(2014, 2016, 2021), "After the heatwave (2014, 2016, 2021)")
+
+# check: the version with all reference periods reproduces SI_sh
+chk <- left_join(SI_all, distinct(data_r, ID_project, SI_sh), by = "ID_project")
+c(n = nrow(chk), r = cor(chk$SI, chk$SI_sh), max_abs_diff = max(abs(chk$SI - chk$SI_sh)))
+
+# model of section 1.2 for each version (individuals of known sex)
+fit_version <- function(d) {
+  d <- d %>% filter(sex != "unknown") %>% mutate(project = factor(project, levels = c("1", "2")), sex = factor(sex))
+  brm(SI | trunc(lb = 0) ~ project + sex + log(IDtotal),
+      family = gaussian(), data = d,
+      prior = c(prior(normal(0, 10), class = "b"),
+                prior(normal(0, 10), class = "Intercept"),
+                prior(student_t(3, 0, 10), class = "sigma")),
+      chains = 4, iter = 2000, warmup = 1000, cores = 4, seed = 123)
+}
+versions <- list(SI_all, SI_pre, SI_post)
+heatwave_models <- lapply(versions, fit_version)
+lapply(heatwave_models, summary)
+
+# SI Table S4: sample sizes, mean S_I per subpopulation, difference between the subpopulations
+heatwave_table <- bind_rows(lapply(seq_along(versions), function(k) {
+  d <- versions[[k]] %>% filter(sex != "unknown"); f <- fixef(heatwave_models[[k]]); s <- summary(heatwave_models[[k]])
+  data.frame(Version = d$version[1],
+             N_WG = sum(d$project == 2), N_EG = sum(d$project == 1),
+             mean_SI_WG = mean(d$SI[d$project == 2]), mean_SI_EG = mean(d$SI[d$project == 1]),
+             beta_WG = f["project2", 1], lo = f["project2", 3], hi = f["project2", 4],
+             max_Rhat = max(s$fixed$Rhat), min_ESS = min(s$fixed$Bulk_ESS, s$fixed$Tail_ESS))
+}))
+heatwave_table
+write.csv(heatwave_table, paste0(out_dir, "SI_before_after_heatwave_TH", TH, ".csv"), row.names = FALSE)
+
+# individuals with S_I before and after the heatwave
+paired <- inner_join(dplyr::select(SI_pre, ID_project, project, SI_pre = SI),
+                     dplyr::select(SI_post, ID_project, SI_post = SI), by = "ID_project")
+paired_table <- paired %>% group_by(project) %>%
+  dplyr::summarise(N = n(), median_pre = median(SI_pre), median_post = median(SI_post),
+                   p_wilcoxon = wilcox.test(SI_post, SI_pre, paired = TRUE)$p.value, .groups = "drop")
+paired_table
+write.csv(paired_table, paste0(out_dir, "SI_before_after_heatwave_paired_TH", TH, ".csv"), row.names = FALSE)
+```
+
+
+Additional models including sponging.
+
+```{r Model Fitting adding spongers , warning = F}
+
+model_brm_sp <- brm(SI_sh| trunc(lb=0) ~ project + sex +is_sponger + log(IDtotal),
+  family = gaussian(),
+  data = ind_data,
+  prior = c(prior(normal(0, 10), class = "b"),  
+            prior(normal(0, 10), class = "Intercept"), 
+            prior(student_t(3, 0, 10), class = "sigma")), 
+  chains = 4, iter = 2000, warmup = 1000, cores = 4, seed = 123)  
+
+save(model_brm_sp, file= paste0(out_dir, "SI_sh_model_sponger_",TH,".Rdata"))
+mod.comp1<- loo(model_brm0, model_brm_sp) #, moment_match= T)
+mod.comp1
+bayes_R2(model_brm0)
+bayes_R2(model_brm_sp)
+
+summary(model_brm_sp)
+plot(model_brm_sp, ask = FALSE)
+loo(model_brm_sp) # checks for unusual residual that might drive the model
+pp_check(model_brm_sp, nsamples = 100) 
+pp_check(model_brm_sp, type = "scatter_avg")  # Residual vs. fitted values
+# There should be no clear pattern
+pp_check(model_brm_sp, type = "loo_pit")  # LOO-PIT diagnostic plot
+# The plot should look uniform (not U-shaped or skewed)
+plot(marginal_effects(model_brm_sp), points = TRUE, ask = FALSE)
+
+
+model_brm_int <- brm(SI_sh| trunc(lb=0) ~ project + sex +is_sponger  + project:is_sponger +log(IDtotal),
+  family = gaussian(),
+  data = ind_data,
+  prior = c(prior(normal(0,10), class = "b"),
+            prior(normal(0, 10), class = "Intercept"),
+            prior(student_t(3, 0, 10), class = "sigma")),
+  chains = 4, iter = 2000, warmup = 1000, cores = 4, seed = 123)
+
+save(model_brm_int, file= paste0(out_dir, "SI_sh_model_int_",TH,".Rdata"))
+summary(model_brm_int)
+loo(model_brm_int,model_brm0)
+plot(model_brm_int, ask = FALSE)
+pp_check(model_brm_int, nsamples = 100) 
+pp_check(model_brm_int, type = "scatter_avg")  # Residual vs. fitted values
+# There should be no clear pattern
+pp_check(model_brm_int, type = "loo_pit")  # LOO-PIT diagnostic plot
+# The plot should look uniform (not U-shaped or skewed)
+plot(conditional_effects(model_brm_int), points = TRUE, ask = FALSE)
+plot(marginal_effects(model_brm_int), points = TRUE, ask = FALSE)
+bayes_R2(model_brm0)
+bayes_R2(model_brm_int)
+
+# Extract posterior samples
+posterior_samples <- posterior_samples(model_brm_int)
+
+# Compute p_posterior for each predictor
+p_posterior_random <- mean(posterior_samples$sd_IDtotal__Intercept > 0)
+p_posterior_project2 <- mean(posterior_samples$`b_project2` < 0)
+p_posterior_sexmale <- mean(posterior_samples$`b_sexmale` > 0)
+p_posterior_sponger <- mean(posterior_samples$`b_is_spongeryes` > 0)
+p_posterior_interaction <- mean(posterior_samples$`b_project2:is_spongeryes` < 0)
+
+# Print results
+p_posterior_project2
+p_posterior_sexmale
+p_posterior_sponger
+p_posterior_interaction
+
+# plots
+marginal_effect_sex <- marginal_effects(model_brm_int, effects ="sex", points = T) 
+marginal_effect_sex <-marginal_effect_sex$sex
+
+sex_plot<-ggplot(marginal_effect_sex, aes(x = sex, y = estimate__)) + 
+  geom_point(data = ind_data, aes(y = SI_sh),col = "skyblue", alpha = 0.4,
+             position = position_jitter(width = 0.1))+
+  geom_line(color = "black",size = 2) +  # Line for estimates
+  geom_point(color = "black", size = 4) + # Add points
+ # Shaded confidence bands
+  geom_errorbar(aes(ymin = lower__, ymax = upper__), width = 0.2, size = 0.8, position = position_dodge(0.3)) +  # Whiskers
+  theme_minimal() +
+  theme(axis.title.x = element_blank())+ 
+  labs(x = "Sex",
+       y = bquote(italic(S)[italic(I)]))
+
+conditional_effects_data_sp <- conditional_effects(model_brm_int, effects = "is_sponger:project")
+conditional_effects_data_sp <-conditional_effects_data_sp$`is_sponger:project`
+
+sponge_proj_plot<-ggplot(conditional_effects_data_sp, 
+        aes(x = project, y = estimate__)) +
+  geom_point(data = ind_data, aes(y = SI_sh), col = "skyblue", alpha = 0.4,
+             position = position_jitter(width = 0.1))+
+  geom_point(color = "black", size = 4) + 
+  geom_line(color = "black",size = 2) +
+  geom_errorbar(aes(ymin = lower__, ymax = upper__), width = 0.2, size = 0.8, position = position_dodge(0.3)) +  
+  theme_minimal() +
+  scale_x_discrete(labels = c("1" = "EG", "2" = "WG")) +
+  theme(axis.title.x = element_blank())+ 
+  labs(
+    x = "Sponging Behaviour",
+    y = bquote(italic(S)[italic(I)]))+
+  facet_grid(~is_sponger, labeller = as_labeller(c("no" = "Non-Spongers", "yes" = "Spongers")))
+
+comboplot_sp<- ggpubr::ggarrange(sex_plot,sponge_proj_plot)
+comboplot_sp
+ggsave(comboplot_sp, file = paste0(out_dir, "SI_stats_effectplot_sponger_",TH,".tiff"), width = 9/1.2, height = 6/2, dpi = 600)
+
+```
+
+
+Including mean age (SI Section S2, Table S2: model with sex, subpopulation and mean age).
+
+```{r Model Fitting age , warning = F}
+ind_data_age<- ind_data[!is.na(ind_data$mean_age),]
+table(ind_data_age$sex,ind_data_age$project )
+summary(ind_data_age$mean_age)
+
+
+model_brm0_age <- brm(
+  SI_sh | trunc(lb=0) ~ 1 + log(IDtotal),
+  family = gaussian(),
+  data = ind_data_age,
+  prior = c(
+    prior(normal(0, 10), class = "b"),
+    prior(normal(0, 10), class = "Intercept"),
+    prior(student_t(3, 0, 10), class = "sigma")),
+  chains = 4, iter = 2000, warmup = 1000, cores = 4, seed = 123) 
+
+save(model_brm0_age, file= paste0(out_dir, "SI_sh_model0_age_",TH,".Rdata"))
+
+model_brm_age <- brm(SI_sh| trunc(lb=0) ~ project + sex + mean_age+ log(IDtotal),
+  family = gaussian(),
+  data = ind_data_age,
+  prior = c(prior(normal(0, 10), class = "b"),  
+            prior(normal(0, 10), class = "Intercept"), 
+            prior(student_t(3, 0, 10), class = "sigma")), 
+  chains = 4, iter = 2000, warmup = 1000, cores = 4, seed = 123)  
+
+save(model_brm_age, file= paste0(out_dir, "SI_sh_model_age_",TH,".Rdata"))
+summary(model_brm_age)
+mod.comp1_age<- loo(model_brm0_age, model_brm_age )#, moment_match= T)
+mod.comp1_age
+bayes_R2(model_brm0_age)
+bayes_R2(model_brm_age)
+
+plot(model_brm_age, ask = FALSE)
+loo(model_brm_age) # checks for unusual residual that might drive the model
+pp_check(model_brm_age, nsamples = 100) 
+pp_check(model_brm_age, type = "scatter_avg")  # Residual vs. fitted values
+# There should be no clear pattern
+pp_check(model_brm_age, type = "loo_pit")  # LOO-PIT diagnostic plot
+# The plot should look uniform (not U-shaped or skewed)
+plot(marginal_effects(model_brm_age), points = TRUE, ask = FALSE)
+```
+
+including age and sponging
+
+```{r Model Fitting age spongimg , warning = F}
+model_brm_age_sp <- brm(SI_sh| trunc(lb=0) ~ project + sex +is_sponger + mean_age+ log(IDtotal),
+  family = gaussian(),
+  data = ind_data_age,
+  prior = c(prior(normal(0, 10), class = "b"),  
+            prior(normal(0, 10), class = "Intercept"), 
+            prior(student_t(3, 0, 10), class = "sigma")), 
+  chains = 4, iter = 2000, warmup = 1000, cores = 4, seed = 123)  
+
+save(model_brm_age_sp, file= paste0(out_dir, "SI_sh_model_age_sp",TH,".Rdata"))
+summary(model_brm_age_sp)
+mod.comp1_age<- loo(model_brm0_age, model_brm_age_sp )#, moment_match= T)
+mod.comp1_age
+bayes_R2(model_brm0_age)
+bayes_R2(model_brm_age_sp)
+
+plot(model_brm_age_sp, ask = FALSE)
+loo(model_brm_age_sp) # checks for unusual residual that might drive the model
+pp_check(model_brm_age_sp, nsamples = 100) 
+pp_check(model_brm_age_sp, type = "scatter_avg")  # Residual vs. fitted values
+# There should be no clear pattern
+pp_check(model_brm_age_sp, type = "loo_pit")  # LOO-PIT diagnostic plot
+# The plot should look uniform (not U-shaped or skewed)
+plot(marginal_effects(model_brm_age_sp), points = TRUE, ask = FALSE)
+
+
+model_brm_int_age <- brm(SI_sh| trunc(lb=0) ~ project + sex +is_sponger  + mean_age+ project:is_sponger +log(IDtotal),
+  family = gaussian(),
+  data = ind_data_age,
+  prior = c(prior(normal(0,10), class = "b"),
+            prior(normal(0, 10), class = "Intercept"),
+            prior(student_t(3, 0, 10), class = "sigma")),
+  chains = 4, iter = 2000, warmup = 1000, cores = 4, seed = 123)
+
+save(model_brm_int_age, file= paste0(out_dir, "SI_sh_model_int_age_",TH,".Rdata"))
+summary(model_brm_int_age)
+loo(model_brm_int_age,model_brm0_age)
+plot(model_brm_int_age, ask = FALSE)
+pp_check(model_brm_int_age, nsamples = 100) 
+pp_check(model_brm_int_age, type = "scatter_avg")  # Residual vs. fitted values
+# There should be no clear pattern
+pp_check(model_brm_age, type = "loo_pit")  # LOO-PIT diagnostic plot
+# The plot should look uniform (not U-shaped or skewed)
+plot(conditional_effects(model_brm_int_age), points = TRUE, ask = FALSE)
+plot(marginal_effects(model_brm_int_age), points = TRUE, ask = FALSE)
+bayes_R2(model_brm0_age)
+bayes_R2(model_brm_int_age)
+
+# Extract posterior samples
+posterior_samples_age <- posterior_samples(model_brm_int_age)
+
+# Compute p_posterior for each predictor
+p_posterior_random_age <- mean(posterior_samples_age$sd_IDtotal__Intercept > 0)
+p_posterior_project2_age <- mean(posterior_samples_age$`b_project2` < 0)
+p_posterior_sexmale_age <- mean(posterior_samples_age$`b_sexmale` > 0)
+p_posterior_sponger_age <- mean(posterior_samples_age$`b_is_spongeryes` > 0)
+p_posterior_interaction_age<- mean(posterior_samples_age$`b_project2:is_spongeryes` < 0)
+p_posterior_age_age<- mean(posterior_samples_age$`b_mean_age` < 0)
+# Print results
+p_posterior_project2_age
+p_posterior_sexmale_age
+p_posterior_sponger_age
+p_posterior_interaction_age
+p_posterior_age_age
+
+```

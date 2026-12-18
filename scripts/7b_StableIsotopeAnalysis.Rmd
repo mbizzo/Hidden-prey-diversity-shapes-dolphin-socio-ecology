@@ -1,0 +1,622 @@
+---
+title: "Stable isotope analysis"
+subtitle: "TH=0.4, Min=10, obs. Sh, 98-24, all group comp. Bayes, prey field of the sampling period, overall S"
+author: "Manuela Bizzozzero"
+date: "`r Sys.Date()`"
+output: html_document
+knit: (function(inputFile, encoding) rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(dirname(inputFile), "../renders"), output_file = "7_StableIsotopeAnalysis.html"))
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(fig.path = "../output/7_StableIsotopes/chunk_plots/")
+TH = 0.4
+out_dir <- "../output/7_StableIsotopes/"   # all outputs of this script go here
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+in_dir <- "../output/1_ForagingNicheFidelity/"   # S_I and predominant prey field per individual (script 1)
+min_period = 5   # min. foraging sightings per reference period to assign the predominant prey field
+```
+
+# Summary
+
+This script is part of the analyses of Bizzozzero et al., *Environmental DNA reveals individual specialisation, social assortment, and site fidelity across a marine heatwave in dolphins*. It tests whether prey field specialisation is reflected in diet (Results, Fig. 4; SI Fig. S7, Sections S4–S5, Tables S5–S6, Fig. S8).
+
+Each biopsy sample is linked to the dolphin's **predominant prey field in the reference period in which it was sampled** and to its overall specialisation index S_I.
+
+1. The predominant prey field of the sampling period requires at least `r min_period` foraging sightings in that period.
+2. Only the 1997-2009 samples (`WESB_data.csv`, from `7a_IsotopeDataImport.R`) are used. Their δ13C values are Suess-corrected by -0.022‰ per year, referenced to 2009 (samples taken before 2009 are made more negative). The 2025 samples are left out: they were processed and analysed differently (not lipid extracted / not corrected in the same way), and they are confounded with sponger vs. non-sponger sampling in the channel.
+3. `project` (subpopulation) is not included next to the prey field. Prey fields are nested in gulf (Eastern Gulf: B, D, E; Western Gulf: A, C), so `project` is a linear combination of the prey field dummies and the two cannot be estimated together.
+4. Groups for plots and SIBER are the prey fields of the sampling period.
+5. S in the models and figures is the overall S_I of the individual (as in Fig. 2); S of the sampling period is kept as `S_period`. Interaction models only for prey fields with at least 5 samples (A, B, C).
+
+### 1. Loading packages
+```{r cars, message=FALSE, warning = FALSE}
+library(ggplot2)
+library(tidyverse)
+library(dplyr)
+library(SIBER)
+library(sf)
+library(terra)
+library(brms)
+theme_set(theme_bw())
+ClusterPalette_ge<-colorRampPalette(c("#D8B88A", "#338C6B", "#260C51", "#1F78B4", "#76D7C4"))
+ClusterPalette_ge2<-colorRampPalette(c("#8C7853", "#338C6B", "#260C51", "#1F78B4", "#60C1AE"))
+full_vik <- scico::scico(n = 256, palette = "vik")
+custom_vik <- full_vik[1:128]
+custom_vik_colors <- function(n) {
+  colorRampPalette(custom_vik)(n)
+}
+labels= c("1" = "A", "2" = "B", "3" = "C", "4" = "D", "5" = "E")
+zone_cols <- setNames(ClusterPalette_ge(5), 1:5)
+zone_cols2 <- setNames(ClusterPalette_ge2(5), 1:5)
+
+# LOO with moment matching for observations with Pareto k > 0.7; if moment matching fails,
+# refit the model without each problematic observation (reloo)
+add_loo <- function(m) tryCatch(add_criterion(m, "loo", moment_match = TRUE),
+                                error = function(e) { message("moment matching failed, using reloo"); add_criterion(m, "loo", reloo = TRUE) })
+# Convergence and influential observations, criteria of the Methods: Rhat < 1.01, ESS > 1,000, Pareto k <= 0.7
+diag_brms <- function(m, name) {
+  s <- posterior::summarise_draws(as_draws_df(m), "rhat", "ess_bulk", "ess_tail")
+  s <- s[!grepl("^r_|^lp__|^lprior|^z_|^s_|^zs_", s$variable), ]
+  k <- if (is.null(m$criteria$loo)) loo(m)$diagnostics$pareto_k else m$criteria$loo$diagnostics$pareto_k
+  tibble(model = name, n_obs = nobs(m), max_rhat = round(max(s$rhat), 3),
+         min_ess_bulk = round(min(s$ess_bulk)), min_ess_tail = round(min(s$ess_tail)),
+         k_above_0.7 = sum(k > 0.7), k_0.5_to_0.7 = sum(k > 0.5 & k <= 0.7))
+}
+```
+
+# 2. Loading and visualizing the data
+
+### 2.1 Stable Isotope data
+Stable isotope data is available for dolphins in the eastern and the western gulf of Shark Bay (1997-2009).
+
+```{r loadin SI data, warning = FALSE}
+SI = read_csv(paste0(out_dir, "WESB_data.csv"))
+SI$sex <- as.factor(SI$sex)
+head(SI)
+
+# make sure IDs are unique for each gulf
+SI$project<- ifelse(SI$gulf == "ESB", 1,2)
+SI$ID_project<- paste(SI$ID,"_",SI$project, sep = "" )
+table(SI$gulf, SI$year)
+```
+
+### 2.2 Dolphin Meta Data
+
+Prey field and S per reference period:
+
+- foraging sightings of non-calves, known individuals, known biotic zone
+- individuals with at least 10 foraging surveys counted one per day (the same individuals as for S_I)
+- predominant prey field per individual and reference period (ties = no assignment), at least `r min_period` sightings in the period
+- S_sh = WIC_sh / TNW_sh with TNW_sh of the same gulf and reference period
+
+```{r loading Dolphin data, warning = FALSE}
+data <- read.csv(paste0("../data/compiled_data_TH", TH, "_98.csv"))
+
+data_lon <- data %>%
+  filter(activityPrimaryText == "Forage", is_calf == "no",
+         !grepl("^[0-9]", id_individual), !is.na(biotic_zone)) %>%
+  group_by(ID_project) %>% filter(n_distinct(Date) >= 10) %>% ungroup()   # >= 10 one-per-day foraging surveys, as for S_I
+
+# TNW per gulf and reference period
+TNW_yearly <- data_lon %>% count(project, Ref_Year, biotic_zone) %>%
+  group_by(project, Ref_Year) %>%
+  dplyr::summarise(TNW_sh = -sum((n / sum(n)) * log(n / sum(n))), .groups = "drop")
+
+# predominant prey field, WIC and centroid per individual and reference period
+ind_data_period <- data_lon %>%
+  group_by(project, ID_project, Ref_Year) %>%
+  dplyr::summarise(n_period = n(),
+                   cent_lon = mean(longitude), cent_lat = mean(latitude),
+                   tab = list(table(biotic_zone)), .groups = "drop") %>%
+  filter(n_period >= min_period) %>%
+  mutate(predominant_biotic_zone = map_chr(tab, ~ if (sum(.x == max(.x)) > 1) NA_character_ else names(.x)[which.max(.x)]),
+         WIC_sh = map_dbl(tab, ~ { p <- .x[.x > 0] / sum(.x); -sum(p * log(p)) })) %>%
+  left_join(TNW_yearly, by = c("project", "Ref_Year")) %>%
+  mutate(S = WIC_sh / TNW_sh) %>%
+  dplyr::select(ID_project, Ref_Year, n_period, predominant_biotic_zone, S, cent_lon, cent_lat)
+
+# overall assignment over all years (for the comparison in section 5.2)
+ind_data_overall <- read.csv(paste0(in_dir, "compiled_dataTH", TH, "_obs_min10_98_allgrp_newPerm.csv")) %>%
+  distinct(ID_project, is_sponger, pz_overall = predominant_biotic_zone, S_overall = SI_sh) %>%
+  filter(!is.na(S_overall))
+
+Index<- "Shannon"
+```
+
+### 2.3 Combining the SI and Dolphin data
+
+Each sample is assigned to the reference period of its sampling year. 1997 is assigned to the 2002 period (the first map).
+
+```{r Combining the SI and Dolphin data, warning = FALSE}
+year_ref <- data %>% distinct(year, Ref_Year)
+SI$Ref_Year <- ifelse(SI$year == 1997, 2002, year_ref$Ref_Year[match(SI$year, year_ref$year)])
+table(SI$year, SI$Ref_Year)
+
+SI<- dplyr::select(SI, -c(sponger))
+SI<-left_join(SI, ind_data_period, by = c("ID_project", "Ref_Year"))
+SI<-left_join(SI, ind_data_overall, by = "ID_project")
+
+# how many samples have a period assignment, and does it differ from the overall one?
+table(period_assigned = !is.na(SI$predominant_biotic_zone), gulf = SI$gulf)
+table(period = SI$predominant_biotic_zone, overall = SI$pz_overall, useNA = "ifany")
+```
+
+### 2.4 Environmental Data
+
+```{r environmental data, warning = FALSE}
+# Coastline Australia
+crs<- "+proj=utm +zone=49 +south +ellps=GRS80 +units=m +no_defs "
+AUS <- st_read(dsn = "../data/maps/coastline/AUS_complete.shp", quiet = TRUE)
+AUS_utm <- st_transform(AUS, crs = crs)
+load("../data/maps/ROI_GRS80.RData")
+AUS_crop <- st_crop(AUS_utm, ROI)
+
+# Biotic zone maps per reference period
+map_files <- c(paste0("../data/maps/prey_fields_2002_2016/predicted_clusters_ge_", c(2002, 2010, 2014, 2016), ".tif"),
+               "../data/maps/prey_fields_2021/predicted_clusters_ge.tiff")
+cluster_stack <- rast(map_files)
+names(cluster_stack) <- c(2002, 2010, 2014, 2016, 2021)
+```
+
+## 3. Visualize the data
+
+```{r, echo=FALSE, warning = FALSE}
+# only select the data with an assigned prey field in the sampling period
+SI_r<-SI[!is.na(SI$predominant_biotic_zone), ]
+SI_r$predominant_biotic_zone<- factor(SI_r$predominant_biotic_zone, levels= c(1,2,3,4,5))
+SI_r <- droplevels(SI_r)
+
+# background map: 2021 prey fields (as in Fig. 1); points are coloured by the
+# predominant prey field of the sampling period
+cluster_tile <- as.data.frame(cluster_stack[["2021"]], xy = TRUE) %>%
+  setNames(c("x", "y", "zone")) %>% mutate(zone = factor(zone, levels = 1:5))
+
+# overview stable isotopes
+d13_15_plot<-ggplot(SI_r, aes(x= md13C , y=md15N )) +
+  geom_point(aes(col = predominant_biotic_zone, shape= sex, size = 1-S))+
+  stat_ellipse(aes(col = predominant_biotic_zone), level = 0.2,linewidth =3, alpha = 0.2) +
+  scale_colour_manual(values = zone_cols2, labels = labels, name = "Prey Field (period)")+
+  scale_size(range = c(1.5, 4), name = bquote(1 - italic(S)[italic(I)]))+
+  labs(x = expression({delta}^13*C~'\u2030'), y = expression({delta}^15*N~'\u2030')) +
+  theme_classic()
+d13_15_plot
+
+library("ggspatial")
+# overview selected samples
+sample_overview2<- ggplot(data = SI_r)+
+  geom_tile(data = cluster_tile, aes(x = x, y = y, fill = zone), alpha = 0.2) +
+  scale_fill_manual(values = zone_cols, drop = F, name = "Prey Field", labels=labels)+
+  geom_point(data = SI_r, aes(x = cent_lon, y = cent_lat,  col = predominant_biotic_zone), size = 0.5, stroke =1, alpha =0.9, shape = 21)+
+  scale_colour_manual(values = zone_cols2, name = paste("Prey Field"), labels = labels)+
+  annotation_scale(location = "tr", width_hint = 0.3) +
+  geom_sf(data = AUS_crop, fill = "white", col = "black") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),
+        legend.text = element_text(size = 7),
+        legend.title = element_text(size = 7))+
+  ggtitle(paste0("Sample Overview (N = ", nrow(SI_r), ")"))+
+  theme(axis.title.x = element_blank(), axis.title.y = element_blank())
+
+sample_overview2
+table(SI_r$project)
+table(SI_r$predominant_biotic_zone, SI_r$sex)
+
+# SI Fig. S7
+ggsave(sample_overview2, file = paste0(out_dir, "Sample_overview2_period_",TH, ".tiff"), width = 4, height = 4, dpi = 600 )
+```
+
+
+# 4. Ruling out yearly effects as confounders
+
+Ideally we would include the sampling year as a random effect. However, the sampling year and
+the biotic zones are heavily correlated.
+
+```{r Ruling out yearly effects as confounders, warning = FALSE}
+SI_r$year_n<- SI_r$year
+SI$year_n<- SI$year
+
+#restricted data
+SI_r$year<- factor(SI_r$year, levels = c(1997,1998,2002,2004,2007,2008,2009), ordered = F)
+#full data
+SI$year<- factor(SI$year, levels = c(1997,1998,2002,2004,2007,2008,2009), ordered = F)
+
+# Create a contingency table
+contingency_table <- table(SI_r$year, SI_r$predominant_biotic_zone)
+contingency_table
+
+# Perform the Fisher Test for small sample size
+fisher_test <- fisher.test(contingency_table)
+fisher_test
+```
+To rule out the sampling year as a confounding effect, we first fit a model using only year as a predictor. We tested whether there were yearly fluctuations in nitrogen (N) concentration and whether there was a gradual trend over time.
+
+For this analysis, we used the full data set, as there was no need to restrict the data by a minimum number of sightings per dolphin.
+
+### 4.1 Yearly effect on Nitrogen
+```{r Yearly effect on Nitrogen, warning = FALSE}
+m0_y_o_bayes <- brm(md15N ~ 1, data = SI, family = gaussian(),
+                    prior = c(prior(normal(0, 10), class = "Intercept"),
+                         prior(student_t(3, 0, 10), class = "sigma")),
+                     chains = 4, iter = 10000, warmup = 5000, cores = 4, seed = 124, control = list(adapt_delta = 0.99), save_pars = save_pars(all = TRUE))
+
+m1_y_o_bayes <- brm(md15N ~ s(year_n, k = 7), data = SI, family = gaussian(),
+                     prior = c(prior(normal(0, 5), class = "b"),
+                               prior(normal(0, 10), class = "Intercept"),
+                               prior(student_t(3, 0, 10), class = "sigma")),
+                     chains = 4, iter = 10000, warmup = 5000, cores = 4, seed = 124, control = list(adapt_delta = 0.99), save_pars = save_pars(all = TRUE))
+#Compare
+m0_y_o_bayes <- add_loo(m0_y_o_bayes)
+m1_y_o_bayes <- add_loo(m1_y_o_bayes)
+loo_compare(m0_y_o_bayes, m1_y_o_bayes)
+bayes_R2(m0_y_o_bayes)
+bayes_R2(m1_y_o_bayes)
+
+# Model summary
+summary(m1_y_o_bayes)
+pp_check(m1_y_o_bayes, ndraws = 100)
+plot(conditional_effects(m1_y_o_bayes), points = TRUE, ask = F)
+```
+
+### 4.2 Yearly effect on Carbon
+
+```{r Yearly effect on Carbon, warning = FALSE}
+m0_y_o_c_bayes <- brm(md13C ~ 1, data = SI, family = gaussian(),
+                    prior = c(prior(normal(0, 10), class = "Intercept"),
+                         prior(student_t(3, 0, 10), class = "sigma")),
+                     chains = 4, iter = 10000, warmup = 5000, cores = 4, seed = 124, control = list(adapt_delta = 0.99), save_pars = save_pars(all = TRUE))
+
+# Gradual effect
+m1_y_o_c_bayes <- brm(md13C ~ s(year_n, k =7), data = SI, family = gaussian(),
+                     prior = c(prior(normal(0, 5), class = "b"),
+                               prior(normal(0, 10), class = "Intercept"),
+                               prior(student_t(3, 0, 10), class = "sigma")),
+                     chains = 4, iter = 10000, warmup = 5000, cores = 4, seed = 124, control = list(adapt_delta = 0.99), save_pars = save_pars(all = TRUE))
+
+#Compare
+m0_y_o_c_bayes <- add_loo(m0_y_o_c_bayes)
+m1_y_o_c_bayes <- add_loo(m1_y_o_c_bayes)
+loo_compare(m0_y_o_c_bayes, m1_y_o_c_bayes)
+bayes_R2(m0_y_o_c_bayes)
+bayes_R2(m1_y_o_c_bayes)
+
+# Model summary
+summary(m1_y_o_c_bayes)
+pp_check(m1_y_o_c_bayes, ndraws = 100)
+plot(conditional_effects(m1_y_o_c_bayes), points = TRUE, ask = F)
+```
+
+
+# 5. Nitrogen isotope ratio
+
+### 5.1 Effect of prey field, sex and specialisation
+Based on the differing fish compositions across the prey fields, we expected dolphins foraging in different fields to specialize on different prey. Specifically, we anticipated finding higher $\delta^{15}N~‰$ values for dolphins that primarily forage in prey fields with a greater relative abundance of fish from higher trophic levels.
+
+Prey fields with fewer than 3 samples are excluded (prey field D: 1 sample).
+
+```{r, warning = FALSE}
+data<- SI_r %>% group_by(predominant_biotic_zone) %>% filter(n() >= 3) %>% ungroup() %>% droplevels()
+# S = overall S_I of the individual (>= 10 one-per-day foraging surveys over all years, the S_I of Fig. 2),
+# more reliable than S of a single reference period; S of the sampling period is kept as S_period
+data <- data %>% dplyr::mutate(S_period = S, S = S_overall)
+# interaction models only for prey fields with at least 5 samples (prey field E: 4 samples, slope not estimable)
+data_int <- data %>% group_by(predominant_biotic_zone) %>% filter(n() >= 5) %>% ungroup() %>% droplevels()
+table(data_int$predominant_biotic_zone, data_int$gulf)
+table(data$predominant_biotic_zone, data$gulf)
+
+# Fit Bayesian model
+m0_bz_bayes <- brm(md15N ~ 1 ,
+                    data = data, family = gaussian(),
+                    prior = c(
+                              prior(normal(0, 10), class = "Intercept"),
+                              prior(student_t(3, 0, 10), class = "sigma")),
+                    chains = 4, iter = 4000, warmup = 2000, cores = 4, seed = 123, save_pars = save_pars(all = TRUE))
+
+
+# Fit Bayesian model (project is not included: prey fields are nested in gulf, see Summary)
+m1_bz_bayes <-brm(md15N ~ predominant_biotic_zone + sex,
+    data = data, family = gaussian(),
+    prior = c(
+      prior(normal(0, 5), class = "b"),
+      prior(normal(0, 10), class = "Intercept"),
+      prior(student_t(3, 0, 10), class = "sigma")
+    ),
+    chains = 4, iter = 4000, warmup = 2000, cores = 4, seed = 123, save_pars = save_pars(all = TRUE))
+
+#Compare
+m0_bz_bayes <- add_loo(m0_bz_bayes)
+m1_bz_bayes <- add_loo(m1_bz_bayes)
+loo_compare(m0_bz_bayes, m1_bz_bayes)
+bayes_R2(m0_bz_bayes)
+bayes_R2(m1_bz_bayes)
+
+# Model summary
+summary(m1_bz_bayes)
+loo(m1_bz_bayes)
+plot(m1_bz_bayes, ask = F)
+pp_check(m1_bz_bayes, ndraws = 1000)
+pp_check(m1_bz_bayes, type = "loo_pit")
+plot(conditional_effects(m1_bz_bayes), points = TRUE, ask = F)
+bayes_R2(m1_bz_bayes)
+
+# Fit Bayesian model with Specialisation of the sampling period
+m1_bz_S_bayes <- brm(md15N ~ predominant_biotic_zone + S,
+                        data = data, family = gaussian(),
+                        prior = c(prior(normal(0, 5), class = "b"),
+                                  prior(normal(0, 10), class = "Intercept"),
+                                  prior(student_t(3, 0, 10), class = "sigma")),
+                        chains = 4, iter = 4000, warmup = 2000, cores = 4, seed = 123, save_pars = save_pars(all = TRUE))
+
+#Compare
+m1_bz_S_bayes <- add_loo(m1_bz_S_bayes)
+loo_compare(m0_bz_bayes,m1_bz_bayes, m1_bz_S_bayes)
+bayes_R2(m1_bz_bayes)
+bayes_R2(m1_bz_S_bayes)
+
+# Model summary
+summary(m1_bz_S_bayes)
+pp_check(m1_bz_S_bayes, ndraws = 1000)
+pp_check(m1_bz_S_bayes, type = "loo_pit")
+plot(conditional_effects(m1_bz_S_bayes), points = TRUE, ask = F)
+
+# Fit Bayesian model with interaction
+m1_bz_int_bayes <- brm(md15N ~ predominant_biotic_zone * S,
+                        data = data_int, family = gaussian(),
+                        prior = c(prior(normal(0, 5), class = "b"),
+                                  prior(normal(0, 10), class = "Intercept"),
+                                  prior(student_t(3, 0, 10), class = "sigma")),
+                        chains = 4, iter = 4000, warmup = 2000, cores = 4, seed = 123, save_pars = save_pars(all = TRUE))
+
+#Compare
+m1_bz_int_bayes <- add_loo(m1_bz_int_bayes)
+# prey field + sex model on the same samples as the interaction model (LOO needs identical data)
+m1_bz_int_ref <- add_loo(update(m1_bz_bayes, newdata = data_int, seed = 123, refresh = 0))
+loo_compare(m1_bz_int_ref, m1_bz_int_bayes)
+bayes_R2(m1_bz_int_ref)
+bayes_R2(m1_bz_int_bayes)
+
+# Model summary
+summary(m1_bz_int_bayes)
+loo(m1_bz_int_bayes)
+pp_check(m1_bz_int_bayes, ndraws = 1000)
+pp_check(m1_bz_int_bayes, type = "loo_pit")
+plot(conditional_effects(m1_bz_int_bayes), points = TRUE, ask = F)
+plot(loo(m1_bz_int_bayes))
+
+# Posterior probability of a positive effect
+posterior_m1 <- as_draws_df(m1_bz_bayes)
+sapply(posterior_m1[, grepl("^b_", names(posterior_m1)) & names(posterior_m1) != "b_Intercept"], function(x) mean(x > 0))
+```
+
+### 5.2 Overall vs. period prey field
+
+Same samples, same model, with the overall prey field and S (all years) instead of those of the sampling period. Only samples with both assignments are used.
+
+```{r Overall vs period, warning = FALSE}
+data_cmp <- data %>% filter(!is.na(pz_overall)) %>%
+  mutate(pz_overall = factor(pz_overall, levels = levels(predominant_biotic_zone)))
+table(period = data_cmp$predominant_biotic_zone, overall = data_cmp$pz_overall)
+cor(data_cmp$S_period, data_cmp$S_overall)
+
+m1_bz_period_cmp <- brm(md15N ~ predominant_biotic_zone * S_period,
+                        data = data_cmp, family = gaussian(),
+                        prior = c(prior(normal(0, 5), class = "b"),
+                                  prior(normal(0, 10), class = "Intercept"),
+                                  prior(student_t(3, 0, 10), class = "sigma")),
+                        chains = 4, iter = 4000, warmup = 2000, cores = 4, seed = 123, save_pars = save_pars(all = TRUE))
+m1_bz_overall_cmp <- brm(md15N ~ pz_overall * S_overall,
+                        data = data_cmp, family = gaussian(),
+                        prior = c(prior(normal(0, 5), class = "b"),
+                                  prior(normal(0, 10), class = "Intercept"),
+                                  prior(student_t(3, 0, 10), class = "sigma")),
+                        chains = 4, iter = 4000, warmup = 2000, cores = 4, seed = 123, save_pars = save_pars(all = TRUE))
+m1_bz_period_cmp <- add_loo(m1_bz_period_cmp)
+m1_bz_overall_cmp <- add_loo(m1_bz_overall_cmp)
+loo_compare(m1_bz_period_cmp, m1_bz_overall_cmp)
+```
+
+### 5.3 Visualizing the best model
+
+```{r Visualizing the best model, warning = FALSE}
+# Plotting the prey field model
+effects_plot <- conditional_effects(m1_bz_bayes)
+pred_zones_plot<-effects_plot$predominant_biotic_zone
+
+niche_plot_N<-ggplot(pred_zones_plot, aes(x = predominant_biotic_zone, y = estimate__)) +
+  geom_point(data = data, aes(y = md15N, col = predominant_biotic_zone, size = S ), alpha = 0.6,
+             position = position_jitter(width = 0.1))+
+  geom_point(color = "black", size = 3) +
+  scale_size(range = c(6, 3), name = bquote(italic(S)[italic(I)]))+
+  geom_errorbar(aes(ymin = lower__, ymax = upper__), width = 0.2, size = 0.8) +  # Whiskers
+  scale_color_manual(values = zone_cols,  labels = labels) +
+  theme_minimal() +
+  scale_x_discrete(labels = labels) +
+  labs(
+       x = "Prey Field",
+       y = expression({delta}^15*N~'\u2030'),
+       color = "Prey Field")
+
+# Extract the main effect interaction plot
+effects_plot_int <- conditional_effects(m1_bz_int_bayes)
+effects_interaction <-effects_plot_int$`S:predominant_biotic_zone`
+
+interaction_plot_N<-ggplot(effects_interaction, aes(x = S, y = estimate__, color = predominant_biotic_zone, fill = predominant_biotic_zone)) +
+  geom_ribbon(aes(ymin = lower__, ymax = upper__), alpha = 0.1) +  # Add confidence bands
+  geom_point(data = data_int, aes(y = md15N, col = predominant_biotic_zone, size = S ), alpha = 0.6)+
+  geom_line(size = 1.2) +
+  scale_size(range = c(6, 3), name = bquote(italic(S)[italic(I)]))+
+  scale_color_manual(values = zone_cols, labels = labels) +
+  scale_fill_manual(values = zone_cols, labels = labels) +
+  theme_minimal() +
+  labs(
+       x = bquote(italic(S)[italic(I)]),
+       y = expression({delta}^15*N~'\u2030'),
+       color = "Prey Field", fill = "Prey Field")
+
+N_complete_plot <- ggpubr::ggarrange(
+  niche_plot_N, interaction_plot_N,
+  common.legend = TRUE,
+  labels = c("A", "B"),
+  font.label = list(size = 12, face = "bold")
+)
+N_complete_plot
+
+# Fig. 4
+ggsave(N_complete_plot, file = paste0(out_dir, "N_complete_plot_period_", TH, ".tiff"), width = 9/1.2, height = 6/2, dpi = 600)
+```
+
+# 6. Carbon isotope concentration
+Differently to the N isotope concentration, we did not expect any significant differences between the carbon isotope concentration. Yet some prey fields have higher seagrass percentages than others, which may influence the carbon source.
+
+### 6.1 Effect of prey field and sex
+
+```{r, warning = FALSE}
+# Fit Bayesian model
+m0_bz_c_bayes <- brm(md13C ~ 1 ,
+                    data = data, family = gaussian(),
+                    prior = c(
+                              prior(normal(0, 10), class = "Intercept"),
+                              prior(student_t(3, 0, 10), class = "sigma")),
+                    chains = 4, iter = 4000, warmup = 2000, cores = 4, seed = 123, save_pars = save_pars(all = TRUE))
+
+# Fit Bayesian model
+m1_bz_c_bayes <-brm(md13C ~ predominant_biotic_zone + sex,
+    data = data, family = gaussian(),
+    prior = c(
+      prior(normal(0, 5), class = "b"),
+      prior(normal(0, 10), class = "Intercept"),
+      prior(student_t(3, 0, 10), class = "sigma")
+    ),
+    chains = 4, iter = 4000, warmup = 2000, cores = 4, seed = 123, save_pars = save_pars(all = TRUE))
+
+#Compare
+m0_bz_c_bayes <- add_loo(m0_bz_c_bayes)
+m1_bz_c_bayes <- add_loo(m1_bz_c_bayes)
+loo_compare(m0_bz_c_bayes, m1_bz_c_bayes)
+bayes_R2(m0_bz_c_bayes)
+bayes_R2(m1_bz_c_bayes)
+
+# Model summary
+summary(m1_bz_c_bayes)
+loo(m1_bz_c_bayes)
+pp_check(m1_bz_c_bayes, ndraws = 1000)
+pp_check(m1_bz_c_bayes, type = "loo_pit")
+plot(conditional_effects(m1_bz_c_bayes), points = TRUE, ask = F)
+
+# Fit Bayesian model with interaction
+m0_bz_int_c_bayes <- brm(md13C ~ predominant_biotic_zone * S,
+                        data = data_int, family = gaussian(),
+                        prior = c(prior(normal(0, 5), class = "b"),
+                                  prior(normal(0, 10), class = "Intercept"),
+                                  prior(student_t(3, 0, 10), class = "sigma")),
+                        chains = 4, iter = 4000, warmup = 2000, cores = 4, seed = 123, save_pars = save_pars(all = TRUE))
+
+#Compare
+m0_bz_int_c_bayes <- add_loo(m0_bz_int_c_bayes)
+m1_bz_c_int_ref <- add_loo(update(m1_bz_c_bayes, newdata = data_int, seed = 123, refresh = 0))
+loo_compare(m1_bz_c_int_ref, m0_bz_int_c_bayes)
+bayes_R2(m1_bz_c_bayes)
+bayes_R2(m0_bz_int_c_bayes)
+
+# Model summary
+summary(m0_bz_int_c_bayes)
+
+# Plotting the prey field model
+effects_plot <- conditional_effects(m1_bz_c_bayes)
+pred_zones_plot<-effects_plot$predominant_biotic_zone
+
+niche_plot_C<-ggplot(pred_zones_plot, aes(x = predominant_biotic_zone, y = estimate__)) +
+  geom_point(data = data, aes(y = md13C, col = predominant_biotic_zone, size = S ), alpha = 0.6,
+             position = position_jitter(width = 0.1))+
+  geom_point(color = "black", size = 3) +
+  scale_size(range = c(6, 3), name = bquote(italic(S)[italic(I)]))+
+  geom_errorbar(aes(ymin = lower__, ymax = upper__), width = 0.2, size = 0.8) +
+  scale_color_manual(values = zone_cols,  labels = labels) +
+  theme_minimal() +
+  scale_x_discrete(labels = labels) +
+  labs(
+       x = "Prey Field",
+       y = expression({delta}^13*C~'\u2030'),
+       color = "Prey Field")
+niche_plot_C
+# SI Fig. S8
+ggsave(niche_plot_C, file=paste0(out_dir, "niche_plot_C_period_",TH,".tiff"), width = 4, height = 3.5, dpi = 600)
+```
+
+### 6.2 Model diagnostics
+
+All models against the criteria of the Methods (Rhat < 1.01, ESS > 1,000; Pareto k > 0.7 after moment matching or refitting).
+
+```{r Model diagnostics, warning = FALSE}
+bind_rows(diag_brms(m0_y_o_bayes, "d15N year, null"), diag_brms(m1_y_o_bayes, "d15N year, GAM"),
+          diag_brms(m0_y_o_c_bayes, "d13C year, null"), diag_brms(m1_y_o_c_bayes, "d13C year, GAM"),
+          diag_brms(m0_bz_bayes, "d15N null"), diag_brms(m1_bz_bayes, "d15N prey field + sex"),
+          diag_brms(m1_bz_S_bayes, "d15N prey field + S"), diag_brms(m1_bz_int_ref, "d15N prey field + sex (A-C)"),
+          diag_brms(m1_bz_int_bayes, "d15N prey field x S (A-C)"),
+          diag_brms(m0_bz_c_bayes, "d13C null"), diag_brms(m1_bz_c_bayes, "d13C prey field + sex"),
+          diag_brms(m1_bz_c_int_ref, "d13C prey field + sex (A-C)"),
+          diag_brms(m0_bz_int_c_bayes, "d13C prey field x S (A-C)"))
+```
+
+# 7. Assessing Niche Widths and Isotopic Niche Overlap
+
+To further assess niche widths and isotopic niche overlap for each group, we followed a Bayesian approach using multivariate ellipse-based metrics (Jackson et al. 2011). We calculated standard ellipse areas (SEAs), SEA corrected (SEAc), and SEAB (Bayesian SEA) using 1000 posterior draws.
+
+### 7.1 Creating SIBER objects
+
+```{r, warning = FALSE}
+# Creating the SIBER objects (groups = prey field of the sampling period)
+data_s<- dplyr::select(SI_r, iso1 = md13C, iso2 = md15N, group = predominant_biotic_zone,
+                      community = predominant_biotic_zone)
+data_s <- as.data.frame(data_s)
+
+# to calculate elipses each group must have at least 3 observatiuns
+group_counts <- table(data_s$group)
+data_s <- droplevels(subset(data_s, group %in% names(group_counts[group_counts >= 3])))
+groups_all<- as.numeric(levels(data_s$group))
+
+siber.ob_all <- createSiberObject(data_s)
+
+# Maximum likelihood SEA and SEAc
+group_ML <- groupMetricsML(siber.ob_all)
+round(group_ML, 2)
+
+# Bayesian SEA
+ellipses.posterior <- siberMVN(siber.ob_all,
+                               parms = list(n.iter = 2 * 10^4, n.burnin = 1 * 10^3, n.thin = 10, n.chains = 2),
+                               priors = list(R = 1 * diag(2), k = 2, tau.mu = 1.0E-3))
+SEA.B <- siberEllipses(ellipses.posterior)
+siberDensityPlot(SEA.B, xticklabels = labels[as.character(groups_all)],
+                 xlab = "Prey Field", ylab = expression("Standard Ellipse Area " ('\u2030' ^2)),
+                 bty = "L", las = 1)
+```
+
+### 7.2 Plotting the Standard ellipses (SEA)
+
+```{r, echo = FALSE, warning = FALSE}
+colors<-ClusterPalette_ge(5)
+
+community.hulls.args <- list(lty = 1, lwd = 1,  alpha = 0.5)
+group.ellipses.args  <- list(n = 1000, p.interval = 0.40, lty = 1, lwd = 2)
+group.hull.args      <- list(lty = 2)
+
+palette(colors[groups_all])
+plotSiberObject(siber.ob_all, main = paste("SEA all, prey field of sampling period"),
+                ax.pad = 0.5,
+                hulls = F, community.hulls.args,
+                ellipses = T, group.ellipses.args,
+                group.hulls = T, group.hull.args,
+                bty = "L",
+                iso.order = c(1,2),
+                points.order = c(16,17),
+                lty = 8,
+                xlab = expression({delta}^13*C~'\u2030'),
+                ylab = expression({delta}^15*N~'\u2030'), cex.axis = 1.2)
+```
+
+## Save workspace
+
+All objects including the fitted models (small data set), so that results can be inspected without refitting.
+
+```{r save workspace}
+save.image(file = paste0(out_dir, "WS_isotopes_period.RData"))
+```

@@ -1,0 +1,2097 @@
+---
+title: "Niche Overlap And Sociality"
+subtitle: "TH=0.4, PSi_min=10_98-24_all groups, SRI_min=10_98-24"
+author: "Manuela Bizzozzero"
+date: "`r Sys.Date()`"
+output: html_document
+knit: (function(inputFile, encoding) rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(dirname(inputFile), "../renders"), output_file = "5_NicheOverlapSociality.html"))
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(fig.path = "../output/5_NicheOverlapSociality/chunk_plots/")
+TH = 0.4
+
+# folders (relative to scripts/)
+in_dir   <- "../output/1_ForagingNicheFidelity/"        # PSi and compiled survey data (outputs of script 1)
+fish_dir <- "../data/maps/prey_fields_2002_2016/"        # prey field maps 2002-2016
+mod_dir  <- "../models/sociality/"                       # fitted null, PSi and PSi*diff(SI) models (section 4.4)
+hro_dir  <- "../models/sociality_HRO/"                   # fitted HRO and HRO + PSi models (section 4.6)
+out_dir  <- "../output/5_NicheOverlapSociality/"         # figures and tables of this script
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+run_backup_checks <- FALSE                               # TRUE runs the additional checks of section 6 (~30 min)
+```
+
+# Summary
+
+This script is part of the analyses of Bizzozzero et al., *Environmental DNA reveals individual specialisation, social assortment, and site fidelity across a marine heatwave in dolphins*. It tests whether pairwise prey field overlap (PS_I) predicts social association (SRI) beyond shared foraging space (Results, Table 1), and draws the social networks (Fig. 5; SI Figs. S9–S10).
+
+In this script we will explore whether individuals foraging in the same niche form social subgroups also during other activities than foraging. 
+As a measure of niche overlap we will use the Proportional similarity index (PSi) which measures the mean pairwise overlap between two individuals i and k:
+
+$$
+PS_i = 1 - 0.5 \sum_j |p_{ij} - p_{kj}| 
+$$
+
+Where: 
+The individuals i or k's observed proportion of foraging occurences in each zone:
+
+$$
+p_{i|kj} = \frac{n_{i|kj}}{\sum_j n_{i|kj}}
+$$
+
+As a measure of social affiliations between two individuals, we will use the Simple Ratio Index (SRI):
+
+$$
+SRI = \frac{X}{X + Y_a + Y_b}
+$$
+
+Where:
+- \( X \): The number of times the two individuals (dyad) were observed together.
+- \( Y_a \): The number of times the first individual was observed without the second.
+- \( Y_b \): The number of times the second individual was observed without the first.
+
+Interpretation:
+- \( SRI = 1 \): Indicates that the two individuals were always observed together and never apart.
+- \( SRI = 0 \): Indicates that the two individuals were never observed together.
+- \( SRI \): Measures the proportion of shared observations relative to all observations involving the two individuals.
+
+We have calulated the PSi based on all foraging surveys and we will calculate the SRIs on all other surveys. 
+
+### Steps
+
+1. **Load the pairwise niche overlap data**:
+   - This data was based on:
+        - **only foraging** surveys, 
+        - only surveys of **weaned** animals,
+        - only **one survey per day**, and 
+        - a minimum of **10** surveys per individual. 
+
+2. **Filter the data set for SRI calculation**:
+   - Import the data and prepare it for analysis
+
+3. **Calculate SRIs**
+
+4. **Niche overlap and social structure**: multi-membership models `SRI ~ PSi` (section 4)
+
+5. **Shared foraging space**: overlap of the foraging home ranges (HRO) and the models `SRI ~ HRO` and `SRI ~ HRO + PSi` (sections 4.5 - 4.7)
+
+6. **Hierarchical analyses** (section 5)
+
+7. **Additional checks** (section 6)
+   
+```{r loading packages and env data , warning = FALSE, message=FALSE}
+#packages
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(sf)
+library(brms)
+library(terra)
+library(raster)
+library(tidygraph)
+library(cmdstanr)
+
+#color palettes
+ClusterPalette_ge<-colorRampPalette(c("#D8B88A", "#338C6B", "#260C51", "#1F78B4", "#76D7C4"))
+full_vik <- scico::scico(n = 256, palette = "vik")
+custom_vik <- full_vik[1:128]  
+custom_vik_colors <- function(n) {
+  colorRampPalette(custom_vik)(n)
+}
+labels= c("1" = "A", "2" = "B", "3" = "C", "4" = "D", "5" = "E")
+# Maps
+# Coastline Australia 
+crs<- "+proj=utm +zone=49 +south +ellps=GRS80 +units=m +no_defs "
+AUS <- st_read(dsn = "../data/maps/coastline/AUS_complete.shp")
+AUS_utm <- st_transform(AUS, crs = crs)
+load("../data/maps/ROI_GRS80.RData")
+AUS_crop <- st_crop(AUS_utm, ROI)
+
+# Environmental Stack
+file_list <- list.files(path = "../data/maps/environment_500m/", 
+                        pattern = ".tif", full.names = TRUE, all.files = TRUE)
+env_stack <- raster::stack(file_list)
+names(env_stack)
+
+# Biotic zone maps based on fish distribution
+# 2021 map
+file_list <- list.files(path = "../data/maps/prey_fields_2021/", 
+                        pattern = ".tif", full.names = TRUE, all.files = TRUE)
+cluster_stack <- raster::stack(file_list)
+names(cluster_stack)
+
+# Biotic zone maps in previous years (2002, 2010, 2014, 2016)
+file_list <- list.files(path = fish_dir, 
+                        pattern = "^predicted_clusters_ge_.*\\.tif$", full.names = TRUE, all.files = TRUE)
+cluster_prev_stack <- raster::stack(file_list)
+names(cluster_prev_stack)
+
+# create one stack
+env_stack<- raster::stack(env_stack,cluster_stack,cluster_prev_stack)
+env_stack<-mask(env_stack ,AUS_utm, inverse = T)
+
+
+bat_df<- as.data.frame(env_stack$Bat_AUS_reproj_500, xy = T)
+bat_df<- na.omit(bat_df)
+
+cluster_df <- as.data.frame(env_stack$predicted_clusters_ge, xy = T)
+cluster_df<- na.omit(cluster_df)
+cluster_df$predicted_clusters_ge<- factor(cluster_df$predicted_clusters_ge, levels =c(1,2,3,4,5))
+cluster_tile<-cluster_df
+```
+
+# 1. Load the pairwise niche overlap data
+
+```{r Load the pairwise niche overlap data , warning = FALSE, message=FALSE}
+psi_pw_ea<- read.csv(paste0(in_dir, "psi_pw_ea_TH", TH, "_obs_min10_98_allgrp.csv"))
+psi_pw_we<- read.csv(paste0(in_dir, "psi_pw_we_TH", TH, "_obs_min10_98_allgrp.csv"))
+```
+
+
+# 2. Filter the data set
+
+To prepare the dataset for the SRI calculation, the following filters were applied:
+
+1. **Non-foraging Surveys Only**: Included only sightings where the primary activity was not foraging.
+2. **Exclude Calves**: Removed sightings of calves (`is_calf = "no"`).
+3. **One Sighting per Individual per Day**: Selected only one sighting per individual per day to ensure independence of observations.
+4. **Include Known Individuals Only**: Removed sightings of unidentified individuals (i.e., IDs starting with digits).
+5. **Minimum Sightings Threshold**: Included only individuals with at least **10** sightings to ensure sufficient data for analysis.
+6. Only individuals that we calculated the PSi for
+
+
+```{r data-filtering , warning = F}
+data<- read.csv(paste0(in_dir, "compiled_dataTH", TH, "_obs_min10_98_allgrp_newPerm.csv"))
+data$biotic_zone<- as.factor(data$biotic_zone)
+
+
+# Only non-foraging sightings
+data_r <- filter(data, activityPrimaryText != "Forage")
+#data_r<- data
+
+# Only adult individuals
+data_r <- filter(data_r, is_calf == "no")
+
+
+#Only one sighting per day per individual
+data_r <- data_r %>%
+  group_by(Date, ID_project) %>%
+  slice(1) %>%  # Select the first record for each individual per day
+  ungroup()
+
+# only include known animals
+data_r <- data_r %>%
+  filter(!grepl("^\\d", id_individual))
+
+
+# only include animals with at least 10 sightings
+sightings_per_individual <- data_r %>%
+  group_by(ID_project) %>%
+  dplyr::summarize(sightings = n(),
+            project = unique(project),
+            sex = unique(sex),.groups = "drop")
+
+ggplot(sightings_per_individual, aes(x = sightings)) +
+  geom_histogram(binwidth = 1, fill = "blue", color = "black") +
+  theme_minimal() + facet_grid(~project)+
+  geom_vline(xintercept = 10, col = "red")+
+  labs(title = "Distribution of Sightings per Individual",
+       x = "Number of Sightings",
+       y = "Frequency")
+
+include<- filter(sightings_per_individual, sightings >=10)
+data_r<- filter(data_r, ID_project %in% include$ID_project)
+table(data_r$project,data_r$sex) 
+
+# only individuals with PSi
+IDs_ea_i<-unique(psi_pw_ea$Individual_i)
+IDs_ea_k<-unique(psi_pw_ea$Individual_k)
+IDs_ea<- unique(c(IDs_ea_i,IDs_ea_k))
+
+IDs_we_i<-unique(psi_pw_we$Individual_i)
+IDs_we_k<-unique(psi_pw_we$Individual_k)
+IDs_we<- unique(c(IDs_we_i,IDs_we_k))
+
+IDs<-c(IDs_ea, IDs_we)
+data_r<- filter(data_r, ID_project %in% IDs)
+
+# # # add the centroid coordinates of each Individuals *non-foraging* occurences for plotting later
+# data_r<-data_r%>%
+#   group_by(ID_project)%>%
+#   dplyr::mutate(cent_lon = mean(longitude),
+#                    cent_lat = mean(latitude))%>%
+#   ungroup()
+
+
+# make separate data sets for each gulf
+data_r_ea<- filter(data_r, project ==1)
+data_r_we<- filter(data_r, project ==2)
+
+# make separate datasets for males and females
+data_r_ea_m<- filter(data_r_ea, sex =="male")
+data_r_ea_f<- filter(data_r_ea, sex =="female")
+
+data_r_we_m<- filter(data_r_we, sex =="male")
+data_r_we_f<- filter(data_r_we, sex =="female")
+
+
+# Create a df with individual information
+ind_inf<- data_r%>%
+  group_by(ID_project)%>%
+  dplyr::distinct(sex ,
+                   is_sponger ,
+                   project ,cent_lon,cent_lat,Class_sim,Class_sh,PS_i,SI_sim, SI_sh, predominant_biotic_zone )
+
+# with threshold
+# ind_inf$Class <- ifelse(ind_inf$SI_sim >= 0.75, "Generalist", ind_inf$predominant_biotic_zone)
+# ind_inf$Class<- factor(ind_inf$Class, levels = c(1,2,3,4,5,"Generalist"))
+
+# no threshold
+ind_inf$Class <- ind_inf$Class_sh
+ind_inf$Class<- factor(ind_inf$Class, levels = c(1,2,3,4,5,"none"))
+
+
+ind_inf$predominant_biotic_zone<- factor(ind_inf$predominant_biotic_zone, levels = c(1,2,3,4,5))
+ind_inf$Class_sim<- factor(ind_inf$Class_sim, levels = c(1,2,3,4,5, "none"))
+ind_inf$Class_sh<- factor(ind_inf$Class_sh, levels = c(1,2,3,4,5, "none"))
+
+
+ind_inf_ea_m<- ind_inf[ind_inf$ID_project %in% unique(data_r_ea_m$ID_project),]
+ind_inf_ea_f<- ind_inf[ind_inf$ID_project %in% unique(data_r_ea_f$ID_project),]
+
+ind_inf_we_m<- ind_inf[ind_inf$ID_project %in% unique(data_r_we_m$ID_project),]
+ind_inf_we_f<- ind_inf[ind_inf$ID_project %in% unique(data_r_we_f$ID_project),]
+
+```
+### 2.1 Visualize the included data
+
+```{r Visualize the included data , warning = F}
+# plot predominant zones on map
+ggplot(data = ind_inf)+
+  geom_tile(data = bat_df, aes(x = x, y = y, fill = Bat_AUS_reproj_500), alpha = 0.2) +
+  scale_fill_gradientn(colors =custom_vik_colors(100), name = "Depth", limits= c(-22,0))+
+  geom_point(data = ind_inf, aes(x = cent_lon, y = cent_lat,col = predominant_biotic_zone),  size = 1, stroke = 2, alpha = 0.5)+ 
+  scale_colour_manual(values = c(ClusterPalette_ge(5), "grey"),  drop = FALSE)+
+  geom_sf(data = st_as_sf(AUS_crop), fill = "white", col = "black") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),
+        legend.text = element_text(size = 7),
+        legend.title = element_text(size = 7))+
+  ggtitle("Sample Overview")+ theme_bw()+ facet_grid(~sex)+
+  theme(axis.title.x = element_blank(), axis.title.y = element_blank())
+
+
+```
+
+# 3. Calculate SRIs
+
+```{r Calculate SRI, echo=TRUE}
+library(asnipe)
+
+get_SRI<- function(data){
+  data %>% 
+    dplyr::select(ID_project,id)%>% 
+    dplyr::reframe(individual = ID_project,
+                   group = id)%>% data.frame()%>%
+    asnipe::get_group_by_individual( data_format = "individuals")%>%
+    asnipe::get_network(association_index="SRI", data_format="GBI")
+}
+
+#east
+SRI_ea_m <- get_SRI(data_r_ea_m)
+SRI_ea_f <- get_SRI(data_r_ea_f)
+
+#west
+SRI_we_m <- get_SRI(data_r_we_m)
+SRI_we_f <- get_SRI(data_r_we_f)
+
+```
+
+#### 3.1 Visualize SRIs
+
+
+### 3.1 Visualize with centroid coordinates
+```{r Visualize SRIs on map, echo=TRUE}
+library(ggspatial)
+library(patchwork)
+library(gridExtra)
+library(ggnewscale)
+library(igraph)
+library(ggraph)
+library(tidygraph)
+
+
+
+# Function to extract legend
+get_legend <- function(plot) {
+  g <- ggplotGrob(plot)
+  legend <- g$grobs[[which(sapply(g$grobs, function(x) x$name) == "guide-box")]]
+  return(legend)
+}
+
+# Create a dummy dataset for the habitat legend
+habitat_data <- data.frame(
+  predominant_biotic_zone = unique(ind_inf$predominant_biotic_zone),
+  x = runif(length(unique(ind_inf$predominant_biotic_zone))),
+  y = runif(length(unique(ind_inf$predominant_biotic_zone)))
+)
+
+# Create a dummy plot for the habitat legend
+habitat_plot <- ggplot(habitat_data, aes(x, y, fill = predominant_biotic_zone)) +
+  geom_tile(  aes(x = x, y = y, fill = predominant_biotic_zone), alpha = 0.3) +
+  geom_point(  aes(x = x, y = y, fill = predominant_biotic_zone))+
+  scale_fill_manual(values = c(ClusterPalette_ge(5), "grey"), name = "Prey Field",labels = labels, drop = FALSE) +
+  guides(fill = guide_legend(override.aes = list(shape = 22, stroke = 0, size = 4))) +
+  theme_void() +
+  theme(legend.position = "right",
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8),)
+
+# Extract the habitat legend
+habitat_legend <- get_legend(habitat_plot)
+
+# Generate the Social Relationship Index (SRI) network
+net_ea_m <- graph_from_adjacency_matrix(SRI_ea_m, mode = "undirected", weighted = TRUE, diag = FALSE)
+net_ea_f <- graph_from_adjacency_matrix(SRI_ea_f, mode = "undirected", weighted = TRUE, diag = FALSE)
+
+net_we_m <- graph_from_adjacency_matrix(SRI_we_m, mode = "undirected", weighted = TRUE, diag = FALSE)
+net_we_f <- graph_from_adjacency_matrix(SRI_we_f, mode = "undirected", weighted = TRUE, diag = FALSE)
+
+
+# Convert to tidygraph format
+tidy_net_ea_m <- as_tbl_graph(net_ea_m)
+tidy_net_ea_f <- as_tbl_graph(net_ea_f)
+
+tidy_net_we_m <- as_tbl_graph(net_we_m)
+tidy_net_we_f <- as_tbl_graph(net_we_f)
+
+
+
+plot_network <- function(tidy_net, ind_inf, title, spatial_layer = NULL,x_min,x_max, y_min, y_max  ) {
+  
+  # Ensure that the node data contains centroid coordinates
+  tidy_net <- tidy_net %>%
+    activate(nodes) %>%
+    mutate(x = ind_inf$cent_lon, 
+           y = ind_inf$cent_lat)
+
+  # Start plotting
+  p <- ggraph(tidy_net, layout = "manual", x = x, y = y)
+  
+  # Add spatial layer if provided
+  if (!is.null(spatial_layer)) {
+    p <- p +
+       geom_tile(data = cluster_tile, aes(x = x, y = y, fill = predicted_clusters_ge), alpha = 0.3) +
+       geom_sf(data = st_as_sf(spatial_layer), fill = "white", col = "black")
+  }
+  
+  p <- p +
+    geom_edge_arc(aes(width = weight), color = "black", alpha = 0.6, strength = 0.2) +
+    
+    scale_edge_width(range = c(0.0001, 2), breaks = c(0.25, 0.5, 0.75), labels = c("0.1", "0.5", "0.75")) +
+    coord_sf(xlim = c(x_min, x_max), ylim = c(y_min, y_max)) +
+    
+    geom_node_point(aes(size = ind_inf$SI_sh,   fill = ind_inf$predominant_biotic_zone), color = "black",stroke = 1, alpha = 0.9, shape=21) +
+  #scale_shape_manual(values = c(21, 24), name = "Sponging") +
+  scale_fill_manual(values = c(ClusterPalette_ge(5), "grey"), name = "Prey Field", labels = labels, drop=F) +
+scale_size(range = c(4, 1.5), breaks = c(0.2, 0.5, 0.8),name= bquote(italic(S)[italic(I)])) + # Adjust size range for better visibility
+    theme_graph() +
+    annotation_scale(location = "tr", width_hint = 0.3) +
+    guides(fill = guide_legend(override.aes = list(shape = 22, stroke = 0, size = 4))) +
+    theme_update(text = element_text(family = "sans"))+
+    theme(
+      legend.position = "right",
+      legend.text = element_text(size = 8),
+      legend.title = element_text(size = 8),
+      plot.title = element_text(size = 9, hjust = 0.5),
+      axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size =5), 
+      axis.text.y = element_text( size =5),
+      axis.title.x = element_blank(), axis.title.y = element_blank()
+    ) +
+    ggtitle(title)  # Use a standard font
+  
+  return(p)
+}
+
+# map excerpt
+# Get min and max longitude and latitude 
+
+
+x_min_ea <- min(ind_inf[ind_inf$project ==1, ]$cent_lon,na.rm = TRUE)-5000
+x_max_ea <- max(ind_inf[ind_inf$project ==1, ]$cent_lon,na.rm = TRUE)+1000
+y_min_ea <- min(ind_inf[ind_inf$project ==1, ]$cent_lat,na.rm = TRUE)-2000
+y_max_ea <- max(ind_inf[ind_inf$project ==1, ]$cent_lat,na.rm = TRUE)+7000
+
+x_min_we <- min(ind_inf[ind_inf$project ==2, ]$cent_lon,na.rm = TRUE)-1000
+x_max_we <- max(ind_inf[ind_inf$project ==2, ]$cent_lon,na.rm = TRUE)+1000
+y_min_we <- min(ind_inf[ind_inf$project ==2, ]$cent_lat,na.rm = TRUE)-1000
+y_max_we <- max(ind_inf[ind_inf$project ==2, ]$cent_lat,na.rm = TRUE)+1000
+
+map_net_ea_m<- plot_network(tidy_net_ea_m, ind_inf_ea_m, "Eastern Males", AUS_crop,x_min_ea,x_max_ea, y_min_ea, y_max_ea )
+map_net_ea_f<- plot_network(tidy_net_ea_f, ind_inf_ea_f, "Eastern Females", AUS_crop,x_min_ea,x_max_ea, y_min_ea, y_max_ea )+ theme(legend.position = "none")
+map_net_we_m<- plot_network(tidy_net_we_m, ind_inf_we_m, "Western Males", AUS_crop, x_min_we,x_max_we, y_min_we, y_max_we)+ theme(legend.position = "none")
+map_net_we_f<- plot_network(tidy_net_we_f, ind_inf_we_f, "Western Females", AUS_crop, x_min_we,x_max_we, y_min_we, y_max_we)+ theme(legend.position = "none")
+
+
+# Same bbox as initial map.. 
+# bbox_east <- c(xmin = 758400, xmax = 782000, ymin = 7138300, ymax = 7171200)
+# bbox_west <- c(xmin = 727300, xmax = 749800, ymin = 7098455, ymax = 7130855)
+
+# map_net_ea_m <- plot_network(tidy_net_ea_m, ind_inf_ea_m, "Eastern Males", AUS_crop,
+#                              bbox_east["xmin"], bbox_east["xmax"], bbox_east["ymin"], bbox_east["ymax"])
+# 
+# map_net_ea_f <- plot_network(tidy_net_ea_f, ind_inf_ea_f, "Eastern Females", AUS_crop,
+#                              bbox_east["xmin"], bbox_east["xmax"], bbox_east["ymin"], bbox_east["ymax"]) + 
+#   theme(legend.position = "none")
+# 
+# map_net_we_m <- plot_network(tidy_net_we_m, ind_inf_we_m, "Western Males", AUS_crop,
+#                              bbox_west["xmin"], bbox_west["xmax"], bbox_west["ymin"], bbox_west["ymax"]) + 
+#   theme(legend.position = "none")
+# 
+# map_net_we_f <- plot_network(tidy_net_we_f, ind_inf_we_f, "Western Females", AUS_crop,
+#                              bbox_west["xmin"], bbox_west["xmax"], bbox_west["ymin"], bbox_west["ymax"]) + 
+#   theme(legend.position = "none")
+# 
+
+
+# get SI and edge legend
+# Extract a legend from one of the network plots (ensure it has size & edge width)
+size_edge_legend <- get_legend(map_net_ea_m+ guides(
+        fill = "none",  # This removes only the fill legend
+        size = guide_legend(),  # Keeps the size legend
+        edge_width = guide_legend(),  # Keeps the edge width legend
+        shape = guide_legend()  # Keeps the sponging legend
+    )) 
+
+# Arrange habitat and size/edge width legends in one column
+combined_legend <- arrangeGrob(habitat_legend, size_edge_legend, ncol = 1)
+
+
+# Create a combined plot with 2x2 grid
+final_plot <- grid.arrange(
+  grobs = list(map_net_we_f, map_net_ea_f, 
+               map_net_we_m ,
+               map_net_ea_m+ theme(legend.position = "none")),  # List of plots
+  ncol = 2,  # 2 columns (2x2 grid)
+  nrow = 2,  # 2 rows
+  widths = c(1, 1.2)
+)
+
+# Add the extracted legend in a separate grid layout
+final_grob <- arrangeGrob(final_plot, combined_legend, ncol = 2, widths = c(6, 1))
+
+
+
+# Fig. 5
+png(paste0(out_dir, "map_net_sh_",TH,".png"), width = 8, height = 8, units = "in", res = 1200)
+grid::grid.draw(final_grob)  # Ensure correct grob is drawn
+dev.off()
+
+# Check if the file exists
+file.exists(paste0(out_dir, "map_net_sh_",TH,".png"))  # Should return TRUE
+
+
+
+
+
+```
+### 3.2 Visualize as social network plots
+
+```{r Visualize SRIs, echo=TRUE}
+
+
+plot_social_network <- function(tidy_net, ind_inf, title) {
+  
+  # Create the plot using ggraph
+  p <- ggraph(tidy_net, layout = "fr") +
+    geom_edge_arc(aes(width = weight), color = "black", alpha = 0.5, strength = 0.2) +
+    scale_edge_width(range = c(0.0001, 2), breaks = c(0.25, 0.5, 0.75), labels = c("0.1", "0.5", "0.75")) +
+    
+    # Plot nodes with attributes
+    geom_node_point(aes(size = ind_inf$SI_sh, 
+                        fill = ind_inf$predominant_biotic_zone), 
+                        shape = 21, 
+                    color = "black", stroke = 1) +
+    
+    # Size legend (specialisation index)
+    scale_size(range = c(4, 1.5), breaks = c(0.2, 0.5, 0.8), name = bquote(italic(S)[italic(I)])) +
+    
+    # Shape legend (Sponging behaviour)
+    #scale_shape_manual(values = c(21, 24), name = "Sponging") +
+    
+    # Habitat colour scale
+    scale_fill_manual(values = c(ClusterPalette_ge(5), "grey"), name = "Habitat", labels = labels, drop = FALSE) +
+    
+    # Modify legend appearance
+    guides(fill = guide_legend(override.aes = list(shape = 22, stroke = 0, size = 4))) +
+    
+    # Apply theme and formatting
+        theme_update(text = element_text(family = "sans")) +
+    theme_graph() +
+
+    theme(
+      legend.position = "right",   # Legend placement
+      legend.text = element_text(size = 6),  
+      legend.title = element_text(size = 6),
+      plot.title = element_text(size = 10, hjust = 0.5))+
+    
+    # Set plot title dynamically
+    ggtitle(title)
+  
+  return(p)
+}
+
+graph_ea_m<-plot_social_network(tidy_net_ea_m, ind_inf_ea_m,"Eastern Males" )+ theme(legend.position = "none")
+graph_ea_f<-plot_social_network(tidy_net_ea_f, ind_inf_ea_f,"Eastern Females" )+ theme(legend.position = "none")
+graph_we_m<-plot_social_network(tidy_net_we_m, ind_inf_we_m,"Western Males" )+ theme(legend.position = "none")
+graph_we_f<-plot_social_network(tidy_net_we_f, ind_inf_we_f,"Western Females" )+ theme(legend.position = "none")
+
+final_net_plot <- grid.arrange(
+  grobs = list(graph_we_f, graph_ea_f, 
+               graph_we_m ,
+               graph_ea_m),  # List of plots
+  ncol = 2,  # 2 columns (2x2 grid)
+  nrow = 2,  # 2 rows
+  widths = c(1, 1.2)
+)
+
+# Add the extracted legend in a separate grid layout
+final_net_grob <- arrangeGrob(final_net_plot, combined_legend, ncol = 2, widths = c(4, 1))
+
+
+
+
+# SI Fig. S9
+png(paste0(out_dir, "soc_net_sh_",TH,".png"), width = 8, height = 6, units = "in", res = 1200)
+grid::grid.draw(final_net_grob)  # Ensure correct grob is drawn
+dev.off()
+
+# Check if the file exists
+file.exists(paste0(out_dir, "soc_net_sh_",TH,".png"))  # Should return TRUE
+
+
+```
+
+
+# 4. Niche Overlap and Social Structure
+
+Hypotheses: 
+
+1. The pairwise foraging niche overlap (PSi) predicts how often two individuals associate during other activities than foraging: 
+
+   `SRI ~ PSi`
+   
+2. The strength of this prediction may be modified by differently strong individuals are specialized (SI). Low SI values indicate strong specialization and high values weak specialization:
+
+- A pair where both specialize strongly (i.e. two "specialists") and have a high niche overlap are expected to associate more often. 
+
+- A pair where both specialize weakly (i.e. two "generalists") and have a high niche overlap are expected to associate more often. 
+
+- A pair where one specializes strongly and one weakly, are expected to associate less often.
+
+  `SRI ~ PSi*difference(SI)`
+
+If these 2 hypothesis hold true this would indicate that there are specialist groups and generalist groups based on niche overlap. Thus, that niche segregation could correlate with social structuring. 
+
+
+### 4.1 Preparing pairwise data
+
+The pairwise data:
+- pairwise SRI
+- pairwise PSi
+- pairwise difference in SI_sh
+
+```{r long data , echo=TRUE}
+
+# combine SRI and PSi in dyadic long dataframe
+convert_similarity_matrix <- function(SRI_matrix) {
+  
+  SRI_long <- as.data.frame(SRI_matrix) %>%
+    tibble::rownames_to_column(var = "Individual_i") %>%  # Convert rownames to a column
+    pivot_longer(cols = -Individual_i, names_to = "Individual_k", values_to = "SRI") %>%
+    filter(Individual_i != Individual_k) %>%
+    mutate(pair_id = paste(pmin(Individual_i, Individual_k), pmax(Individual_i, Individual_k), sep = "_")) %>%
+    distinct(pair_id, .keep_all = TRUE) %>%
+    dplyr::select(-pair_id)
+  
+  return(SRI_long)
+}
+
+SRI_ea_m_long <-convert_similarity_matrix(SRI_ea_m)
+SRI_ea_f_long <-convert_similarity_matrix(SRI_ea_f)
+SRI_we_m_long <-convert_similarity_matrix(SRI_we_m)
+SRI_we_f_long <-convert_similarity_matrix(SRI_we_f)
+
+SRI_ea_m_long<-left_join(SRI_ea_m_long,select(psi_pw_ea,-"X"))
+SRI_ea_f_long<-left_join(SRI_ea_f_long,select(psi_pw_ea,-"X"))
+SRI_we_m_long<-left_join(SRI_we_m_long,select(psi_pw_we,-"X"))
+SRI_we_f_long<-left_join(SRI_we_f_long,select(psi_pw_we,-"X"))
+
+# add SI_sim difference
+compute_SI_sh_difference <- function(dyadic_df, ind_info_df) {
+  dyadic_df <- dyadic_df %>%
+    left_join(ind_info_df %>% dplyr::select(ID_project, SI_sh), 
+              by = c("Individual_i" = "ID_project")) %>%
+    dplyr::rename(SI_sh_i = SI_sh) %>%
+    left_join(dplyr::select(ind_info_df, ID_project, SI_sh), 
+              by = c("Individual_k" = "ID_project")) %>%
+    dplyr::rename(SI_sh_k = SI_sh) %>%
+    mutate(diff_SI_sh = abs(SI_sh_i - SI_sh_k))
+  
+  return(dyadic_df)
+}
+
+SRI_ea_m_long <- compute_SI_sh_difference(SRI_ea_m_long, ind_inf_ea_m)
+SRI_ea_f_long <- compute_SI_sh_difference(SRI_ea_f_long, ind_inf_ea_f)
+SRI_we_m_long <- compute_SI_sh_difference(SRI_we_m_long, ind_inf_we_m)
+SRI_we_f_long <- compute_SI_sh_difference(SRI_we_f_long, ind_inf_we_f)
+
+
+```
+
+
+
+### 4.2 Deconstruct the SRI
+For the analysis, we need to deconstruct the SRI. We can do this with the help of the survey data frame
+
+```{r Deconstruct the SRI , echo=TRUE}
+
+keep<- c("id", "ID_project", "year" )
+
+#Eastern gulf
+data_r_ea_m<- dplyr::select(data_r_ea_m,all_of(keep))
+data_r_ea_f<- dplyr::select(data_r_ea_f,all_of(keep))
+
+#Western gulf
+data_r_we_m<- dplyr::select(data_r_we_m,all_of(keep))
+data_r_we_f<- dplyr::select(data_r_we_f,all_of(keep))
+
+
+# Deconstruct SRI:
+library(reshape2)
+# Make matrices
+#Eastern gulf
+adj_matrix_r_ea_m<-matrix(nrow = length(unique(data_r_ea_m$ID_project)), ncol= length(unique(data_r_ea_m$ID_project)), 
+                  dimnames= c(list(unique(data_r_ea_m$ID_project)), list(unique(data_r_ea_m$ID_project))))
+
+adj_matrix_r_ea_f<-matrix(nrow = length(unique(data_r_ea_f$ID_project)), ncol= length(unique(data_r_ea_f$ID_project)), 
+                  dimnames= c(list(unique(data_r_ea_f$ID_project)), list(unique(data_r_ea_f$ID_project))))
+
+#Western gulf
+adj_matrix_r_we_m<-matrix(nrow = length(unique(data_r_we_m$ID_project)), ncol= length(unique(data_r_we_m$ID_project)), 
+                  dimnames= c(list(unique(data_r_we_m$ID_project)), list(unique(data_r_we_m$ID_project))))
+
+adj_matrix_r_we_f<-matrix(nrow = length(unique(data_r_we_f$ID_project)), ncol= length(unique(data_r_we_f$ID_project)), 
+                  dimnames= c(list(unique(data_r_we_f$ID_project)), list(unique(data_r_we_f$ID_project))))
+
+## write a function to fill the matrix
+sumofsightings<- function(data,row,column,adj_matrix){ 
+   surveys_ind_column<-data[data$ID_project == colnames(adj_matrix)[column],]$id
+   surveys_ind_row<-data[data$ID_project == colnames(adj_matrix)[row],]$id
+   common_surveys<- intersect(surveys_ind_column,surveys_ind_row)
+   sum_commom_surveys <- length(unique(common_surveys))
+   return(sum_commom_surveys)
+}
+
+#Eastern gulf
+#m
+for ( a in 1: length(unique(data_r_ea_m$ID_project))){
+  
+  for ( i in 1: length(unique(data_r_ea_m$ID_project))){
+    adj_matrix_r_ea_m[i,a]<- as.numeric(paste(sumofsightings(data_r_ea_m,i,a,adj_matrix_r_ea_m)))
+  }
+}
+#f
+for ( a in 1: length(unique(data_r_ea_f$ID_project))){
+  
+  for ( i in 1: length(unique(data_r_ea_f$ID_project))){
+    adj_matrix_r_ea_f[i,a]<- as.numeric(paste(sumofsightings(data_r_ea_f,i,a,adj_matrix_r_ea_f)))
+  }
+}
+
+#Western gulf
+#m
+for ( a in 1: length(unique(data_r_we_m$ID_project))){
+  
+  for ( i in 1: length(unique(data_r_we_m$ID_project))){
+    adj_matrix_r_we_m[i,a]<- as.numeric(paste(sumofsightings(data_r_we_m,i,a,adj_matrix_r_we_m)))
+  }
+}
+#f
+for ( a in 1: length(unique(data_r_we_f$ID_project))){
+  
+  for ( i in 1: length(unique(data_r_we_f$ID_project))){
+    adj_matrix_r_we_f[i,a]<- as.numeric(paste(sumofsightings(data_r_we_f,i,a,adj_matrix_r_we_f)))
+  }
+}
+
+
+#Eastern gulf
+#m
+deconst_SRI_r_ea_m<-melt(adj_matrix_r_ea_m)
+names(deconst_SRI_r_ea_m)<-c("Individual_i","Individual_k","x")
+deconst_SRI_r_ea_m <- deconst_SRI_r_ea_m %>%
+  dplyr::left_join(deconst_SRI_r_ea_m %>% dplyr::filter(Individual_i == Individual_k) %>% 
+                     dplyr::select(Individual_i, idicount = x), by = "Individual_i") %>%
+  dplyr::left_join(deconst_SRI_r_ea_m %>% dplyr::filter(Individual_i == Individual_k) %>% 
+                     dplyr::select(Individual_k = Individual_i, idkcount = x), by = "Individual_k")
+
+deconst_SRI_r_ea_m_long<-merge(SRI_ea_m_long,deconst_SRI_r_ea_m, by =c("Individual_i","Individual_k"))
+deconst_SRI_r_ea_m_long <- deconst_SRI_r_ea_m_long %>% mutate(yi = idicount - x)
+deconst_SRI_r_ea_m_long <- deconst_SRI_r_ea_m_long %>% mutate(yk = idkcount - x)
+
+#f
+deconst_SRI_r_ea_f<-melt(adj_matrix_r_ea_f)
+names(deconst_SRI_r_ea_f)<-c("Individual_i","Individual_k","x")
+deconst_SRI_r_ea_f <- deconst_SRI_r_ea_f %>%
+  dplyr::left_join(deconst_SRI_r_ea_f %>% dplyr::filter(Individual_i == Individual_k) %>% 
+                     dplyr::select(Individual_i, idicount = x), by = "Individual_i") %>%
+  dplyr::left_join(deconst_SRI_r_ea_f %>% dplyr::filter(Individual_i == Individual_k) %>% 
+                     dplyr::select(Individual_k = Individual_i, idkcount = x), by = "Individual_k")
+
+deconst_SRI_r_ea_f_long<-merge(SRI_ea_f_long,deconst_SRI_r_ea_f, by =c("Individual_i","Individual_k"))
+deconst_SRI_r_ea_f_long <- deconst_SRI_r_ea_f_long %>% mutate(yi = idicount - x)
+deconst_SRI_r_ea_f_long <- deconst_SRI_r_ea_f_long %>% mutate(yk = idkcount - x)
+
+#Western gulf
+#m
+deconst_SRI_r_we_m<-melt(adj_matrix_r_we_m)
+names(deconst_SRI_r_we_m)<-c("Individual_i","Individual_k","x")
+deconst_SRI_r_we_m <- deconst_SRI_r_we_m %>%
+  dplyr::left_join(deconst_SRI_r_we_m %>% dplyr::filter(Individual_i == Individual_k) %>% 
+                     dplyr::select(Individual_i, idicount = x), by = "Individual_i") %>%
+  dplyr::left_join(deconst_SRI_r_we_m %>% dplyr::filter(Individual_i == Individual_k) %>% 
+                     dplyr::select(Individual_k = Individual_i, idkcount = x), by = "Individual_k")
+
+deconst_SRI_r_we_m_long<-merge(SRI_we_m_long,deconst_SRI_r_we_m, by =c("Individual_i","Individual_k"))
+deconst_SRI_r_we_m_long <- deconst_SRI_r_we_m_long %>% mutate(yi = idicount - x)
+deconst_SRI_r_we_m_long <- deconst_SRI_r_we_m_long %>% mutate(yk = idkcount - x)
+
+#f
+deconst_SRI_r_we_f<-melt(adj_matrix_r_we_f)
+names(deconst_SRI_r_we_f)<-c("Individual_i","Individual_k","x")
+deconst_SRI_r_we_f <- deconst_SRI_r_we_f %>%
+  dplyr::left_join(deconst_SRI_r_we_f %>% dplyr::filter(Individual_i == Individual_k) %>% 
+                     dplyr::select(Individual_i, idicount = x), by = "Individual_i") %>%
+  dplyr::left_join(deconst_SRI_r_we_f %>% dplyr::filter(Individual_i == Individual_k) %>% 
+                     dplyr::select(Individual_k = Individual_i, idkcount = x), by = "Individual_k")
+
+deconst_SRI_r_we_f_long<-merge(SRI_we_f_long,deconst_SRI_r_we_f, by =c("Individual_i","Individual_k"))
+deconst_SRI_r_we_f_long <- deconst_SRI_r_we_f_long %>% mutate(yi = idicount - x)
+deconst_SRI_r_we_f_long <- deconst_SRI_r_we_f_long %>% mutate(yk = idkcount - x)
+
+```
+
+### 4.3 Assessing Temporal Overlap
+
+Furthermore we need the survey data set to assess which individuals had temporal overlap.
+Individuals that don't have any temporal overlap should be excluded from the analysis.
+
+```{r temporal overlap , echo=TRUE}
+head(data_r_ea_m)
+head(data_r_ea_f)
+
+head(data_r_we_m)
+head(data_r_we_f)
+
+
+# Calculate temporal overlap:
+library(dplyr)
+
+compute_overlap <- function(data_r, deconst_SRI_r_long) {
+  # Step 1: Compute first and last sightings for each individual
+  individual_years <- data_r %>%
+    group_by(ID_project) %>%
+    summarise(first_seen = min(year), last_seen = max(year), .groups = "drop")
+
+  # Step 2: Merge first and last seen years into dyad dataset for both individuals
+  deconst_SRI_r_long <- deconst_SRI_r_long %>%
+    left_join(individual_years, by = c("Individual_i" = "ID_project")) %>%
+    rename(first_seen_i = first_seen, last_seen_i = last_seen) %>%
+    left_join(individual_years, by = c("Individual_k" = "ID_project")) %>%
+    rename(first_seen_k = first_seen, last_seen_k = last_seen)
+
+  # Step 3: Compute overlap
+  deconst_SRI_r_long <- deconst_SRI_r_long %>%
+    mutate(temporal_overlap = pmax(0, pmin(last_seen_i, last_seen_k) - pmax(first_seen_i, first_seen_k)))
+
+  return(deconst_SRI_r_long)
+}
+
+# add information on temporal overlap
+deconst_SRI_r_ea_m_long_dem0 <- compute_overlap(data_r_ea_m, deconst_SRI_r_ea_m_long)
+deconst_SRI_r_ea_f_long_dem0 <- compute_overlap(data_r_ea_f, deconst_SRI_r_ea_f_long)
+deconst_SRI_r_we_m_long_dem0 <- compute_overlap(data_r_we_m, deconst_SRI_r_we_m_long)
+deconst_SRI_r_we_f_long_dem0 <- compute_overlap(data_r_we_f, deconst_SRI_r_we_f_long)
+
+# remove dyads with no overlap 
+#Eastern gulf
+deconst_SRI_r_ea_m_long_dem<-deconst_SRI_r_ea_m_long_dem0[!deconst_SRI_r_ea_m_long_dem0$temporal_overlap==0,]
+deconst_SRI_r_ea_f_long_dem<-deconst_SRI_r_ea_f_long_dem0[!deconst_SRI_r_ea_f_long_dem0$temporal_overlap==0,]
+plot(deconst_SRI_r_ea_m_long_dem[,c("SRI","PSi","diff_SI_sh")])
+plot(deconst_SRI_r_ea_f_long_dem[,c("SRI","PSi","diff_SI_sh")])
+
+#Western gulf
+deconst_SRI_r_we_m_long_dem<-deconst_SRI_r_we_m_long_dem0[!deconst_SRI_r_we_m_long_dem0$temporal_overlap==0,]
+deconst_SRI_r_we_f_long_dem<-deconst_SRI_r_we_f_long_dem0[!deconst_SRI_r_we_f_long_dem0$temporal_overlap==0,]
+plot(deconst_SRI_r_we_m_long_dem[,c("SRI","PSi","diff_SI_sh")])
+plot(deconst_SRI_r_we_f_long_dem[,c("SRI","PSi","diff_SI_sh")])
+
+```
+
+
+### 4.4 running multi-membership models
+
+
+```{rbrms settings, echo=TRUE}
+library(brms)
+options(mc.cores= parallel::detectCores())
+options(brms.backend = "cmdstanr")
+
+```
+
+#### Eastern gulf males
+
+```{r Eastern gulf males, echo=TRUE}
+#inspect  distribution of outcome --------------------------------------------
+ggplot(deconst_SRI_r_ea_m_long_dem, aes(SRI)) +
+  geom_histogram(binwidth= .01, col= "black", fill= "grey") +
+  theme_bw()
+
+# data clearly shows zero inflation
+
+#Fit zero-inflated binomial model with multi-membership RI -------------------
+
+# Null-model 
+# brm.mod0_ea_m<- brm(formula= x | trials(x + yi + yk)~ 1 + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(cauchy(0,  1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    deconst_SRI_r_ea_m_long_dem,chains = 8, cores = 4,
+#                     seed =123,
+#                     iter=    15000,  # Required for moment matching
+#                     backend = "cmdstanr",  # <-- for faster computation
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod0_ea_m, file = paste0("brm.mod0_ea_m_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod0_ea_m_",TH,".RData"))
+
+#model Diagnostics
+# loo0_ea_m <- loo(brm.mod0_ea_m,
+#             cores = 20)
+# save(loo0_ea_m, file = paste0(mod_dir, "loo0_ea_m_", TH, ".RData"))
+load(paste0(mod_dir, "loo0_ea_m_", TH, ".RData"))
+print(loo0_ea_m)
+plot(loo0_ea_m)  # visualizes which observations are problematic
+
+# moment matching required, does not work at the moment
+# loo0_reloo <- loo(brm.mod0_ea_m,cores =20)
+# save(loo0_mm, file = paste0(mod_dir, "loo0_mm_ea_m_", TH, ".RData"))
+
+
+# SRI ~ PSi
+# brm.mod_PSi_ea_m<- brm(formula= x | trials(x + yi + yk)~ PSi  + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(normal(0,  1), class= b),
+#                                prior(cauchy(0,  1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    deconst_SRI_r_ea_m_long_dem,
+#                     seed =123,chains = 8, cores = 4,
+#                     backend = "cmdstanr",  # <-- for faster computation
+#                     iter=     15000,
+#                     save_pars = save_pars(all = TRUE),  # Required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_PSi_ea_m, file = paste0("brm.mod_PSi_ea_m_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod_PSi_ea_m_",TH,".RData"))
+
+#model Diagnostics
+# looP_ea_m <- loo(brm.mod_PSi_ea_m, 
+#             cores = 20)
+# save(looP_ea_m, file = paste0(mod_dir, "looP_ea_m_", TH, ".RData"))
+load(paste0(mod_dir, "looP_ea_m_", TH, ".RData"))
+print(looP_ea_m)
+plot(looP_ea_m)
+
+
+
+# SRI ~PSi*
+# brm.mod_PSi_Idiff_ea_m<- brm(formula= x | trials(x + yi + yk)~ PSi * diff_SI_sh + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    deconst_SRI_r_ea_m_long_dem,
+#                     seed =123,chains = 8, cores = 4,
+#                     backend = "cmdstanr",  # <-- for faster computation
+#                     iter=   15000,
+#                     save_pars = save_pars(all = TRUE),  # Required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# 
+# save(brm.mod_PSi_Idiff_ea_m, file = paste0("brm.mod_PSi_IdiffSH_ea_m_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod_PSi_IdiffSH_ea_m_",TH,".RData"))
+# Compare models, and assess performance
+
+#model Diagnostics
+# looPSi_ea_m <- loo(brm.mod_PSi_Idiff_ea_m, 
+#             cores = 20,
+#             pointwise = TRUE)
+# save(looPSi_ea_m, file = paste0(mod_dir, "looPSi_ea_m_", TH, ".RData"))
+load(paste0(mod_dir, "looPSi_ea_m_", TH, ".RData"))
+print(looPSi_ea_m)
+plot(looPSi_ea_m)
+
+# Compare all three models
+mod.comp1 <- loo_compare(loo0_ea_m, looP_ea_m, looPSi_ea_m)
+print(mod.comp1)
+
+mod.comp2 <- loo_compare(loo0_ea_m, looP_ea_m)
+print(mod.comp2)
+
+plot(brm.mod_PSi_ea_m, ask = F)
+plot(brm.mod_PSi_Idiff_ea_m, ask = F)
+
+pp_check(brm.mod_PSi_ea_m, ndraws= 1e2, "rootogram")
+pp_check(brm.mod_PSi_Idiff_ea_m, ndraws= 1e2, "rootogram")
+
+# Interpret
+# 
+summary(brm.mod0_ea_m)
+bayes_R2(brm.mod0_ea_m)
+plot(conditional_effects(brm.mod_PSi_ea_m), ask = F)
+bayes_R2(brm.mod_PSi_ea_m)
+summary(brm.mod_PSi_ea_m)
+round(exp(fixef(brm.mod_PSi_ea_m)), 3) # Inspect odds ratios
+
+plot(conditional_effects(brm.mod_PSi_Idiff_ea_m), ask = F)
+bayes_R2(brm.mod_PSi_Idiff_ea_m)
+summary(brm.mod_PSi_Idiff_ea_m)
+round(exp(fixef(brm.mod_PSi_Idiff_ea_m)), 3) # Inspect odds ratios
+
+
+# posterior_samples_PSi_ea_m <- posterior_samples(brm.mod_PSi_ea_m)
+# # Compute p_posterior for each predictor of null model
+# posterior_samples_PSi_ea_m_random <- mean(posterior_samples_PSi_ea_m$sd_mmIndividual_iIndividual_k__Intercept >  0)
+# p_pposterior_samples_PSi_ea_m<- mean(posterior_samples_PSi_ea_m$b_PSi > 0)
+# posterior_samples_PSi_ea_m_Intercept <- mean(posterior_samples_PSi_ea_m$b_Intercept <0)
+# 
+# # Print results
+# posterior_samples_PSi_ea_m_random
+# p_pposterior_samples_PSi_ea_m
+# posterior_samples_PSi_ea_m_Intercept
+rm(loo0_ea_m, looP_ea_m, looPSi_ea_m,brm.mod0_ea_m,brm.mod_PSi_ea_m,brm.mod_PSi_Idiff_ea_m)
+```
+#### Eastern gulf females
+```{r Eastern gulf females, echo=TRUE}
+#inspect  distribution of outcome --------------------------------------------
+ggplot(deconst_SRI_r_ea_f_long_dem, aes(SRI)) +
+  geom_histogram(binwidth= .01, col= "black", fill= "grey") +
+  theme_bw()
+
+# data clearly shows zero inflation
+
+#Fit zero-inflated binomial model with multi-membership RI -------------------
+
+# Null-model 
+# brm.mod0_ea_f<- brm(formula= x | trials(x + yi + yk)~ 1 + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(cauchy(0,  1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    deconst_SRI_r_ea_f_long_dem,
+#                     seed =124,save_pars = save_pars(all = TRUE),
+#                     iter= 14e3, warmup = 7e3, chains = 6,   # 14,000 iterations for ESS > 1,000
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod0_ea_f, file= paste0("brm.mod0_ea_f_", TH,".RData"))
+load(paste0(mod_dir, "brm.mod0_ea_f_", TH,".RData"))
+
+#model Diagnostics
+# loo0_ea_f <- loo(brm.mod0_ea_f, pointwise = TRUE)   # pointwise: memory
+# 
+# save(loo0_ea_f, file = paste0(mod_dir, "loo0_ea_f_", TH, ".RData"))
+load(paste0(mod_dir, "loo0_ea_f_", TH, ".RData"))
+print(loo0_ea_f)
+plot(loo0_ea_f)  # visualizes which observations are problematic
+
+
+# SRI ~ PSi
+# brm.mod_PSi_ea_f<- brm(formula= x | trials(x + yi + yk)~ PSi  + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(normal(0,  1), class= b),
+#                                prior(cauchy(0,  1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    deconst_SRI_r_ea_f_long_dem,
+#                     seed = 123, chains = 6,
+#                     iter=    10e3,
+#                      backend = "cmdstanr", 
+#                     control= list(adapt_delta= .99, max_treedepth= 15),
+#                     cores = parallel::detectCores())
+# save(brm.mod_PSi_ea_f, file= paste0("brm.mod_PSi_ea_f_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod_PSi_ea_f_",TH,".RData"))
+
+#model Diagnostics
+# looP_ea_f <- loo(brm.mod_PSi_ea_f,
+#             cores = 20)
+# save(looP_ea_f, file = paste0(mod_dir, "looP_ea_f_", TH, ".RData"))
+load(paste0(mod_dir, "looP_ea_f_", TH, ".RData"))
+print(looP_ea_f)
+plot(looP_ea_f)
+
+
+# SRI ~PSi*
+# brm.mod_PSi_Idiff_ea_f<- brm(formula= x | trials(x + yi + yk)~ PSi * diff_SI_sh + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(normal(0,  1), class= b),
+#                                prior(cauchy(0,  1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    deconst_SRI_r_ea_f_long_dem,
+#                     seed = 123, chains = 6,
+#                      backend = "cmdstanr", 
+#                     iter=    10e3,
+#                     control= list(adapt_delta= .99, max_treedepth= 15),
+#                     cores = parallel::detectCores())
+# save(brm.mod_PSi_Idiff_ea_f, file= paste0("brm.mod_PSi_Idiff_ea_f_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod_PSi_Idiff_ea_f_",TH,".RData"))
+
+#model Diagnostics
+# looPSi_ea_f <- loo(brm.mod_PSi_Idiff_ea_f,
+#             cores = 30,
+#             pointwise = TRUE)
+# save(looPSi_ea_f, file = paste0(mod_dir, "looPSi_ea_f_", TH, ".RData"))
+load(paste0(mod_dir, "looPSi_ea_f_", TH, ".RData"))
+print(looPSi_ea_f)
+plot(looPSi_ea_f)
+
+# Compare all three models
+mod.comp1 <- loo_compare(loo0_ea_f, looP_ea_f, looPSi_ea_f)
+print(mod.comp1)
+
+mod.comp2 <- loo_compare(loo0_ea_f, looP_ea_f)
+print(mod.comp2)
+
+plot(brm.mod_PSi_ea_f, ask = F)
+plot(brm.mod_PSi_Idiff_ea_f, ask = F)
+
+pp_check(brm.mod_PSi_ea_f, ndraws= 1e2, "rootogram")
+pp_check(brm.mod_PSi_Idiff_ea_f, ndraws= 1e2, "rootogram")
+
+# Interpret
+# 
+summary(brm.mod0_ea_f)
+bayes_R2(brm.mod0_ea_f)
+plot(conditional_effects(brm.mod_PSi_ea_f), ask = F)
+bayes_R2(brm.mod_PSi_ea_f)
+summary(brm.mod_PSi_ea_f)
+round(exp(fixef(brm.mod_PSi_ea_f)), 3) # Inspect odds ratios
+
+plot(conditional_effects(brm.mod_PSi_Idiff_ea_f), ask = F)
+bayes_R2(brm.mod_PSi_Idiff_ea_f)
+summary(brm.mod_PSi_Idiff_ea_f)
+round(exp(fixef(brm.mod_PSi_Idiff_ea_f)), 3) # Inspect odds ratios
+
+
+
+# posterior_samples_PSi_ea_f <- posterior_samples(brm.mod_PSi_ea_f)
+# # Compute p_posterior for each predictor of null model
+# posterior_samples_PSi_ea_f_random <- mean(posterior_samples_PSi_ea_f$sd_mmIndividual_iIndividual_k__Intercept >  0)
+# p_pposterior_samples_PSi_ea_f<- mean(posterior_samples_PSi_ea_f$b_PSi > 0)
+# posterior_samples_PSi_ea_f_Intercept <- mean(posterior_samples_PSi_ea_f$b_Intercept <0)
+# 
+# # Print results
+# posterior_samples_PSi_ea_f_random
+# p_pposterior_samples_PSi_ea_f
+# posterior_samples_PSi_ea_f_Intercept
+rm(loo0_ea_f, looP_ea_f, looPSi_ea_f,brm.mod0_ea_f,brm.mod_PSi_ea_f,brm.mod_PSi_Idiff_ea_f)
+
+```
+
+
+#### Western gulf males
+```{r Western gulf males , echo=TRUE}
+
+### Model Eastern gulf males
+# add observer effort
+#deconst_SRI_r_we_m_long_dem$Obs.eff<- deconst_SRI_r_we_m_long_dem$idicount + deconst_SRI_r_we_m_long_dem$idkcount
+
+#inspect  distribution of outcome --------------------------------------------
+ggplot(deconst_SRI_r_we_m_long_dem, aes(SRI)) +
+  geom_histogram(binwidth= .01, col= "black", fill= "grey") +
+  theme_bw()
+
+# data clearly shows zero inflation
+
+#Fit zero-inflated binomial model with multi-membership RI -------------------
+
+# Null-model 
+# brm.mod0_we_m<- brm(formula= x | trials(x + yi + yk)~ 1 + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    deconst_SRI_r_we_m_long_dem,
+#                     seed = 123,
+#                     iter=    8e3,
+#                     backend = "cmdstanr",  # <-- for faster computation
+#                     cores = parallel::detectCores(),
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod0_we_m, file = paste0("brm.mod0_we_m_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod0_we_m_",TH,".RData"))
+#model Diagnostics
+# loo0_we_m <- loo(brm.mod0_we_m,
+#             cores = 20)
+# save(loo0_we_m, file = paste0(mod_dir, "loo0_we_m_", TH, ".RData"))
+load(paste0(mod_dir, "loo0_we_m_", TH, ".RData"))
+print(loo0_we_m)
+plot(loo0_we_m)  # visualizes which observations are problematic
+
+
+# SRI ~ PSi
+# brm.mod_PSi_we_m<- brm(formula= x | trials(x + yi + yk)~ PSi  + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(normal(0,  1), class= b),
+#                                prior(cauchy(0,  1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     seed = 123,
+#                     data=    deconst_SRI_r_we_m_long_dem,
+#                     iter=    8e3,
+#                     backend = "cmdstanr",  # <-- for faster computation
+#                     cores = parallel::detectCores(),
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_PSi_we_m, file = paste0("brm.mod_PSi_we_m_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod_PSi_we_m_",TH,".RData"))
+
+#model Diagnostics
+# looP_we_m <- loo(brm.mod_PSi_we_m,
+#             cores = 20)
+# save(looP_we_m, file = paste0(mod_dir, "looP_we_m_", TH, ".RData"))
+load(paste0(mod_dir, "looP_we_m_", TH, ".RData"))
+print(looP_we_m)
+plot(looP_we_m)
+
+
+
+# SRI ~PSi*
+# brm.mod_PSi_Idiff_we_m<- brm(formula= x | trials(x + yi + yk)~ PSi * diff_SI_sh + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(normal(0,  1), class= b),
+#                                prior(cauchy(0,  1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     seed = 123,
+#                     data=    deconst_SRI_r_we_m_long_dem,
+#                     iter=    8e3,
+#                     cores = parallel::detectCores(),
+#                     backend = "cmdstanr",  # <-- for faster computation
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_PSi_Idiff_we_m, file = paste0("brm.mod_PSi_Idiff_we_m_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod_PSi_Idiff_we_m_",TH,".RData"))
+
+#model Diagnostics
+# looPSi_we_m <- loo(brm.mod_PSi_Idiff_we_m,
+#             cores = 20,
+#             pointwise = TRUE)
+# save(looPSi_we_m, file = paste0(mod_dir, "looPSi_we_m_", TH, ".RData"))
+load(paste0(mod_dir, "looPSi_we_m_", TH, ".RData"))
+print(looPSi_we_m)
+plot(looPSi_we_m)
+
+# Compare all three models
+mod.comp1 <- loo_compare(loo0_we_m, looP_we_m, looPSi_we_m)
+print(mod.comp1)
+
+mod.comp2 <- loo_compare(loo0_we_m, looP_we_m)
+print(mod.comp2)
+
+plot(brm.mod_PSi_we_m, ask = F)
+plot(brm.mod_PSi_Idiff_we_m, ask = F)
+
+pp_check(brm.mod_PSi_we_m, ndraws= 1e2, "rootogram")
+pp_check(brm.mod_PSi_Idiff_we_m, ndraws= 1e2, "rootogram")
+
+# Interpret
+# 
+summary(brm.mod0_we_m)
+bayes_R2(brm.mod0_we_m)
+plot(conditional_effects(brm.mod_PSi_we_m), ask = F)
+bayes_R2(brm.mod_PSi_we_m)
+summary(brm.mod_PSi_we_m)
+round(exp(fixef(brm.mod_PSi_we_m)), 3) # Inspect odds ratios
+
+plot(conditional_effects(brm.mod_PSi_Idiff_we_m), ask = F)
+bayes_R2(brm.mod_PSi_Idiff_we_m)
+summary(brm.mod_PSi_Idiff_we_m)
+round(exp(fixef(brm.mod_PSi_Idiff_we_m)), 3) # Inspect odds ratios
+
+
+
+# posterior_samples_PSi_we_m <- posterior_samples(brm.mod_PSi_we_m)
+# # Compute p_posterior for each predictor of null model
+# posterior_samples_PSi_we_m_random <- mean(posterior_samples_PSi_we_m$sd_mmIndividual_iIndividual_k__Intercept >  0)
+# p_pposterior_samples_PSi_we_m<- mean(posterior_samples_PSi_we_m$b_PSi > 0)
+# posterior_samples_PSi_we_m_Intercept <- mean(posterior_samples_PSi_we_m$b_Intercept <0)
+
+# # Print results
+# posterior_samples_PSi_we_m_random
+# p_pposterior_samples_PSi_we_m
+# posterior_samples_PSi_we_m_Intercept
+
+
+
+
+```
+#### Western gulf females
+
+```{r Western gulf females , echo=TRUE}
+
+### Model Eastern gulf males
+# add observer effort
+#deconst_SRI_r_we_f_long_dem$Obs.eff<- deconst_SRI_r_we_f_long_dem$idicount + deconst_SRI_r_we_f_long_dem$idkcount
+
+#inspect  distribution of outcome --------------------------------------------
+ggplot(deconst_SRI_r_we_f_long_dem, aes(SRI)) +
+  geom_histogram(binwidth= .01, col= "black", fill= "grey") +
+  theme_bw()
+
+# data clearly shows zero inflation
+
+#Fit zero-inflated binomial model with multi-membership RI -------------------
+
+# Null-model 
+# brm.mod0_we_f<- brm(formula= x | trials(x + yi + yk)~ 1 + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(cauchy(0,  1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     seed = 123,
+#                     data=    deconst_SRI_r_we_f_long_dem,
+#                     iter=    8e3,
+#                     backend = "cmdstanr",  # <-- for faster computation
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod0_we_f, file = paste0("brm.mod0_we_f_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod0_we_f_",TH,".RData"))
+
+
+#model Diagnostics
+# loo0_we_f <- loo(brm.mod0_we_f,
+#             cores = 25)
+# 
+# save(loo0_we_f, file = paste0(mod_dir, "loo0_we_f_", TH, ".RData"))
+load(paste0(mod_dir, "loo0_we_f_", TH, ".RData"))
+print(loo0_we_f)
+plot(loo0_we_f)  # visualizes which observations are problematic
+
+
+
+
+# SRI ~ PSi
+# brm.mod_PSi_we_f<- brm(formula= x | trials(x + yi + yk)~ PSi  + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     seed =123,
+#                     data=    deconst_SRI_r_we_f_long_dem,
+#                     iter=    4e3,
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+#save(brm.mod_PSi_we_f, file = paste0("brm.mod_PSi_we_f_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod_PSi_we_f_",TH,".RData"))
+
+#model Diagnostics
+# looP_we_f <- loo(brm.mod_PSi_we_f,
+#             cores = 20)
+# save(looP_we_f, file = paste0(mod_dir, "looP_we_f_", TH, ".RData"))
+load(paste0(mod_dir, "looP_we_f_", TH, ".RData"))
+print(looP_we_f)
+plot(looP_we_f)
+
+
+# SRI ~PSi*
+# brm.mod_PSi_Idiff_we_f<- brm(formula= x | trials(x + yi + yk)~ PSi * diff_SI_sh + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(normal(0,  1), class= b),
+#                                prior(cauchy(0,  1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     seed = 123,
+#                     data=    deconst_SRI_r_we_f_long_dem,
+#                     iter=    8e3,
+#                     backend = "cmdstanr",  # <-- add here
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# 
+# save(brm.mod_PSi_Idiff_we_f, file = paste0("brm.mod_PSi_Idiff_we_f_",TH,".RData"))
+load(paste0(mod_dir, "brm.mod_PSi_Idiff_we_f_",TH,".RData"))
+
+#model Diagnostics
+# looPSi_we_f <- loo(brm.mod_PSi_Idiff_we_f,
+#             cores = 30,
+#             pointwise = TRUE)
+# save(looPSi_we_f, file = paste0(mod_dir, "looPSi_we_f_", TH, ".RData"))
+load(paste0(mod_dir, "looPSi_we_f_", TH, ".RData"))
+print(looPSi_we_f)
+plot(looPSi_we_f)
+
+# Compare all three models
+mod.comp1 <- loo_compare(loo0_we_f, looP_we_f, looPSi_we_f)
+print(mod.comp1)
+
+mod.comp2 <- loo_compare(loo0_we_f, looP_we_f)
+print(mod.comp2)
+
+plot(brm.mod_PSi_we_f, ask = F)
+plot(brm.mod_PSi_Idiff_we_f, ask = F)
+
+pp_check(brm.mod_PSi_we_f, ndraws= 1e2, "rootogram")
+pp_check(brm.mod_PSi_Idiff_we_f, ndraws= 1e2, "rootogram")
+
+# Interpret
+# 
+summary(brm.mod0_we_f)
+bayes_R2(brm.mod0_we_f)
+plot(conditional_effects(brm.mod_PSi_we_f), ask = F)
+bayes_R2(brm.mod_PSi_we_f)
+summary(brm.mod_PSi_we_f)
+round(exp(fixef(brm.mod_PSi_we_f)), 3) # Inspect odds ratios
+
+plot(conditional_effects(brm.mod_PSi_Idiff_we_f), ask = F)
+bayes_R2(brm.mod_PSi_Idiff_we_f)
+summary(brm.mod_PSi_Idiff_we_f)
+round(exp(fixef(brm.mod_PSi_Idiff_we_f)), 3) # Inspect odds ratios
+
+
+# posterior_samples_PSi_we_f <- posterior_samples(brm.mod_PSi_we_f)
+# # Compute p_posterior for each predictor of null model
+# posterior_samples_PSi_we_f_random <- mean(posterior_samples_PSi_we_f$sd_mmIndividual_iIndividual_k__Intercept >  0)
+# p_pposterior_samples_PSi_we_f<- mean(posterior_samples_PSi_we_f$b_PSi > 0)
+# posterior_samples_PSi_we_f_Intercept <- mean(posterior_samples_PSi_we_f$b_Intercept <0)
+# 
+# # Print results
+# posterior_samples_PSi_we_f_random
+# p_pposterior_samples_PSi_we_f
+# posterior_samples_PSi_we_f_Intercept
+
+
+```
+
+
+
+
+### 4.5 Shared foraging space: foraging home range overlap (HRO)
+
+Do dolphins with similar prey field use simply associate with whoever forages nearby. To test this, we add the overlap of the dyad's **foraging home ranges** (HRO) to the models of section 4.4:
+
+- Foraging home ranges are calculated from the **foraging surveys** (one per individual per day) of the individuals in the models. We do not use the non-foraging surveys, because home ranges from non-foraging surveys would partly reflect the SRI itself: two dolphins seen in the same non-foraging group share that location, and that co-sighting is what the SRI counts.
+- Fixed kernel density per individual (`adehabitatHR::kernelUD`, reference bandwidth `href`) on a common 250 m grid covering all points of the sex-subpopulation group plus a 3 km buffer. Coordinates are in UTM metres (the columns are called longitude/latitude).
+- HRO = 95% utilisation distribution overlap index (UDOI) of the two individuals. The UDOI is weighted by how intensely each individual uses each part of its range, so it also captures *where* within the range two dolphins forage.
+- HRO is calculated for exactly the dyads of the models in section 4.4 (after the temporal overlap filter, dyads with PSi).
+
+```{r HRO calculation, echo=TRUE}
+library(adehabitatHR)
+library(sp)
+
+# foraging surveys, one per individual per day
+data_for <- data %>%
+  filter(activityPrimaryText == "Forage") %>%
+  group_by(Date, ID_project) %>%
+  slice(1) %>%
+  ungroup()
+
+# adds HRO (95% UDOI of the foraging home ranges) to a dyadic data frame
+add_HRO <- function(dyads) {
+  dyads <- filter(dyads, !is.na(PSi))           # the dyads that enter the brms models
+  ids <- unique(c(as.character(dyads$Individual_i), as.character(dyads$Individual_k)))
+  d <- filter(data_for, ID_project %in% ids)
+  pts <- SpatialPointsDataFrame(d[, c("longitude", "latitude")],
+                                data.frame(id = d$ID_project))
+  # common 250 m grid over the group's extent plus 3 km buffer
+  bb <- bbox(pts); buf <- 3000
+  gr <- expand.grid(x = seq(bb[1, 1] - buf, bb[1, 2] + buf, by = 250),
+                    y = seq(bb[2, 1] - buf, bb[2, 2] + buf, by = 250))
+  coordinates(gr) <- ~ x + y; gridded(gr) <- TRUE
+  ud  <- kernelUD(pts[, "id"], h = "href", grid = gr)
+  HRO <- kerneloverlaphr(ud, method = "UDOI", percent = 95, conditional = TRUE)
+  dyads$HRO <- HRO[cbind(as.character(dyads$Individual_i), as.character(dyads$Individual_k))]
+  dyads
+}
+
+dyads_HRO <- list(we_f = add_HRO(deconst_SRI_r_we_f_long_dem),
+                  we_m = add_HRO(deconst_SRI_r_we_m_long_dem),
+                  ea_f = add_HRO(deconst_SRI_r_ea_f_long_dem),
+                  ea_m = add_HRO(deconst_SRI_r_ea_m_long_dem))
+for (g in names(dyads_HRO))
+  write.csv(dyads_HRO[[g]], paste0(out_dir, "dyads_HRO_", g, "_TH", TH, ".csv"), row.names = FALSE)
+
+# number of dyads, range of HRO and its correlation with PSi per group
+bind_rows(lapply(names(dyads_HRO), function(g) {
+  d <- dyads_HRO[[g]]
+  data.frame(group = g, n_obs = nrow(d), min_HRO = min(d$HRO), max_HRO = max(d$HRO),
+             r_PSi_HRO = cor(d$PSi, d$HRO))
+}))
+
+ggplot(bind_rows(dyads_HRO, .id = "group"), aes(x = HRO, y = PSi)) +
+  geom_point(alpha = 0.2, size = 0.5) + facet_wrap(~ group) + theme_bw() +
+  labs(x = "Foraging home range overlap (95% UDOI)", y = "Prey field overlap (PSi)")
+```
+
+### 4.6 Models including HRO
+
+Two further models per sex and subpopulation, with the same priors as the PSi model of the group (section 4.4):
+
+- `SRI ~ HRO`: does shared foraging space predict association? Compared against the null model.
+- `SRI ~ HRO + PSi`: does prey field overlap predict association **beyond** shared foraging space? Compared against `SRI ~ HRO`. If dolphins only associated with whoever forages nearby, the two models would be indistinguishable.
+
+Chains and iterations (all with adapt_delta = 0.99, max_treedepth = 15, seed = 123):
+
+| Group | Chains × iterations (warm-up) |
+|---|---|
+| Western gulf females | 4 × 4,000 (2,000) |
+| Western gulf males | 8 × 8,000 (4,000); with 4 chains the effective sample sizes were below 1,000 |
+| Eastern gulf females | 6 × 10,000 (5,000) |
+| Eastern gulf males | 8 × 15,000 (7,500) |
+
+LOO: in the western gulf, observations with Pareto k > 0.7 are re-evaluated with moment matching. In the eastern gulf (> 11,000 dyads) moment matching is computationally not feasible; the LOO is computed pointwise and observations with k > 0.7 are reported.
+
+As in section 4.4, the fitting code is commented out and the fitted models and LOO objects are loaded.
+
+```{r HRO model helpers, echo=TRUE}
+# loads a saved object, whatever its name in the file
+load_obj <- function(file) { e <- new.env(); get(load(file, envir = e), envir = e) }
+
+# fixed effects as "name: estimate (95% CI)"
+fx_text <- function(m) { f <- fixef(m)
+  paste0(rownames(f), ": ", round(f[, 1], 2), " (", round(f[, 3], 2), " - ", round(f[, 4], 2), ")",
+         collapse = "; ") }
+# maximum Rhat and minimum bulk/tail ESS of the fixed effects and the random intercept SD
+conv <- function(m) { s <- summary(m)
+  c(maxRhat = max(c(s$fixed$Rhat, s$random[[1]]$Rhat, s$spec_pars$Rhat)),
+    minESS  = min(c(s$fixed$Bulk_ESS, s$fixed$Tail_ESS, s$random[[1]]$Bulk_ESS, s$random[[1]]$Tail_ESS))) }
+# dELPD +- SE of model b compared with model a (negative: b is better, as in Table 1)
+d_elpd <- function(a, b) { x <- loo_compare(list(a = a, b = b)); s <- ifelse(rownames(x)[1] == "a", -1, 1)
+  c(s * x[2, "elpd_diff"], x[2, "se_diff"]) }
+
+# one summary row per group: LOO comparisons, R2c of the four models, estimates, diagnostics
+hro_row <- function(group, mod0, modP, modH, modHP, loo0, looP, looH, looHP, dyads) {
+  set.seed(123)
+  r2 <- lapply(list(null = mod0, PSi = modP, HRO = modH, HRO_PSi = modHP), bayes_R2, ndraws = 4000)
+  c1 <- d_elpd(loo0, looH); c2 <- d_elpd(looH, looHP); c3 <- d_elpd(looP, looHP)
+  dH <- conv(modH); dHP <- conv(modHP)
+  data.frame(group = group, n_obs = nrow(dyads),
+             N_ind = length(unique(c(as.character(dyads$Individual_i), as.character(dyads$Individual_k)))),
+             r_PSi_HRO = cor(dyads$PSi, dyads$HRO),
+             R2_null = r2$null[1], R2_PSi = r2$PSi[1], R2_HRO = r2$HRO[1],
+             R2_HRO_PSi = r2$HRO_PSi[1], R2_HRO_PSi_lo = r2$HRO_PSi[3], R2_HRO_PSi_hi = r2$HRO_PSi[4],
+             dELPD_HRO_null = c1[1], SE_HRO_null = c1[2],
+             dELPD_HROPSi_HRO = c2[1], SE_HROPSi_HRO = c2[2],
+             dELPD_HROPSi_PSi = c3[1], SE_HROPSi_PSi = c3[2],
+             beta_HRO_model = fx_text(modH), beta_HRO_PSi_model = fx_text(modHP),
+             HRO_maxRhat = dH[["maxRhat"]], HRO_minESS = dH[["minESS"]],
+             HRO_k07 = sum(looH$diagnostics$pareto_k > 0.7),
+             HROPSi_maxRhat = dHP[["maxRhat"]], HROPSi_minESS = dHP[["minESS"]],
+             HROPSi_k07 = sum(looHP$diagnostics$pareto_k > 0.7))
+}
+
+# Table 1 rows of one group: each model compared with the model it extends
+# (PSi and HRO against the null model, HRO + PSi against HRO)
+est <- function(m, par) { f <- fixef(m); if (!par %in% rownames(f)) return(NA_character_)
+  sprintf("%.2f (%.2f - %.2f)", f[par, 1], f[par, 3], f[par, 4]) }
+sd_ri <- function(m) { s <- summary(m)$random[[1]]; sprintf("%.2f (%.2f - %.2f)", s[1, 1], s[1, 3], s[1, 4]) }
+table1_rows <- function(group, modP, modH, modHP, loo0, looP, looH, looHP, dyads) {
+  set.seed(123)
+  r2 <- lapply(list(modP, modH, modHP), bayes_R2, ndraws = 4000)
+  cmp <- list(d_elpd(loo0, looP), d_elpd(loo0, looH), d_elpd(looH, looHP))
+  data.frame(group = group,
+             n_obs = nrow(dyads),
+             N_ind = length(unique(c(as.character(dyads$Individual_i), as.character(dyads$Individual_k)))),
+             model = c("PSi", "HRO", "HRO + PSi"),
+             compared_with = c("null", "null", "HRO"),
+             R2c = sapply(r2, function(r) sprintf("%.3f (%.3f - %.3f)", r[1], r[3], r[4])),
+             dELPD = sapply(cmp, function(x) sprintf("%.1f ± %.1f", x[1], x[2])),
+             Intercept = sapply(list(modP, modH, modHP), est, par = "Intercept"),
+             beta_PSi = sapply(list(modP, modH, modHP), est, par = "PSi"),
+             beta_HRO = sapply(list(modP, modH, modHP), est, par = "HRO"),
+             sigma = sapply(list(modP, modH, modHP), sd_ri),
+             k07_pct = sapply(list(looP, looH, looHP), function(l) round(100 * mean(l$diagnostics$pareto_k > 0.7), 1)))
+}
+Table1 <- list()
+HRO_res <- list()
+```
+
+#### Western gulf females
+
+```{r HRO Western gulf females, echo=TRUE}
+# SRI ~ HRO
+# brm.mod_HRO_we_f <- brm(formula= x | trials(x + yi + yk) ~ HRO + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    dyads_HRO$we_f,
+#                     seed = 123, chains = 4, cores = 4,
+#                     iter = 4000, warmup = 2000,
+#                     save_pars = save_pars(all = TRUE),  # required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_HRO_we_f, file = paste0(hro_dir, "brm.mod_HRO_we_f_", TH, ".RData"))
+brm.mod_HRO_we_f <- load_obj(paste0(hro_dir, "brm.mod_HRO_we_f_", TH, ".RData"))
+
+#model Diagnostics
+# looHRO_we_f <- loo(brm.mod_HRO_we_f)
+# if (any(looHRO_we_f$diagnostics$pareto_k > 0.7))
+#   looHRO_we_f <- loo(brm.mod_HRO_we_f, moment_match = TRUE)
+# save(looHRO_we_f, file = paste0(hro_dir, "looHRO_we_f_", TH, ".RData"))
+looHRO_we_f <- load_obj(paste0(hro_dir, "looHRO_we_f_", TH, ".RData"))
+print(looHRO_we_f)
+
+
+# SRI ~ HRO + PSi
+# brm.mod_HRO_PSi_we_f <- brm(formula= x | trials(x + yi + yk) ~ HRO + PSi + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    dyads_HRO$we_f,
+#                     seed = 123, chains = 4, cores = 4,
+#                     iter = 4000, warmup = 2000,
+#                     save_pars = save_pars(all = TRUE),  # required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_HRO_PSi_we_f, file = paste0(hro_dir, "brm.mod_HRO_PSi_we_f_", TH, ".RData"))
+brm.mod_HRO_PSi_we_f <- load_obj(paste0(hro_dir, "brm.mod_HRO_PSi_we_f_", TH, ".RData"))
+
+#model Diagnostics
+# looHRO_PSi_we_f <- loo(brm.mod_HRO_PSi_we_f)
+# if (any(looHRO_PSi_we_f$diagnostics$pareto_k > 0.7))
+#   looHRO_PSi_we_f <- loo(brm.mod_HRO_PSi_we_f, moment_match = TRUE)
+# save(looHRO_PSi_we_f, file = paste0(hro_dir, "looHRO_PSi_we_f_", TH, ".RData"))
+looHRO_PSi_we_f <- load_obj(paste0(hro_dir, "looHRO_PSi_we_f_", TH, ".RData"))
+print(looHRO_PSi_we_f)
+
+
+# Compare models: shared foraging space against the null model, and prey field
+# overlap beyond shared foraging space
+loo_compare(loo0_we_f, looHRO_we_f)
+loo_compare(looHRO_we_f, looHRO_PSi_we_f)
+
+# Interpret
+summary(brm.mod_HRO_we_f)
+summary(brm.mod_HRO_PSi_we_f)
+pp_check(brm.mod_HRO_PSi_we_f, ndraws = 1e2, "rootogram")
+
+HRO_res$we_f <- hro_row("we_f", brm.mod0_we_f, brm.mod_PSi_we_f, brm.mod_HRO_we_f, brm.mod_HRO_PSi_we_f,
+                       loo0_we_f, looP_we_f, looHRO_we_f, looHRO_PSi_we_f, dyads_HRO$we_f)
+HRO_res$we_f
+Table1$we_f <- table1_rows("we_f", brm.mod_PSi_we_f, brm.mod_HRO_we_f, brm.mod_HRO_PSi_we_f,
+                          loo0_we_f, looP_we_f, looHRO_we_f, looHRO_PSi_we_f, dyads_HRO$we_f)
+Table1$we_f
+rm(brm.mod_HRO_we_f, brm.mod_HRO_PSi_we_f); gc()
+```
+#### Western gulf males
+
+```{r HRO Western gulf males, echo=TRUE}
+# SRI ~ HRO
+# brm.mod_HRO_we_m <- brm(formula= x | trials(x + yi + yk) ~ HRO + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    dyads_HRO$we_m,
+#                     seed = 123, chains = 8, cores = 8,
+#                     iter = 8000, warmup = 4000,
+#                     save_pars = save_pars(all = TRUE),  # required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_HRO_we_m, file = paste0(hro_dir, "brm.mod_HRO_we_m_", TH, ".RData"))
+brm.mod_HRO_we_m <- load_obj(paste0(hro_dir, "brm.mod_HRO_we_m_", TH, ".RData"))
+
+#model Diagnostics
+# looHRO_we_m <- loo(brm.mod_HRO_we_m)
+# if (any(looHRO_we_m$diagnostics$pareto_k > 0.7))
+#   looHRO_we_m <- loo(brm.mod_HRO_we_m, moment_match = TRUE)
+# save(looHRO_we_m, file = paste0(hro_dir, "looHRO_we_m_", TH, ".RData"))
+looHRO_we_m <- load_obj(paste0(hro_dir, "looHRO_we_m_", TH, ".RData"))
+print(looHRO_we_m)
+
+
+# SRI ~ HRO + PSi
+# brm.mod_HRO_PSi_we_m <- brm(formula= x | trials(x + yi + yk) ~ HRO + PSi + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 2), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    dyads_HRO$we_m,
+#                     seed = 123, chains = 8, cores = 8,
+#                     iter = 8000, warmup = 4000,
+#                     save_pars = save_pars(all = TRUE),  # required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_HRO_PSi_we_m, file = paste0(hro_dir, "brm.mod_HRO_PSi_we_m_", TH, ".RData"))
+brm.mod_HRO_PSi_we_m <- load_obj(paste0(hro_dir, "brm.mod_HRO_PSi_we_m_", TH, ".RData"))
+
+#model Diagnostics
+# looHRO_PSi_we_m <- loo(brm.mod_HRO_PSi_we_m)
+# if (any(looHRO_PSi_we_m$diagnostics$pareto_k > 0.7))
+#   looHRO_PSi_we_m <- loo(brm.mod_HRO_PSi_we_m, moment_match = TRUE)
+# save(looHRO_PSi_we_m, file = paste0(hro_dir, "looHRO_PSi_we_m_", TH, ".RData"))
+looHRO_PSi_we_m <- load_obj(paste0(hro_dir, "looHRO_PSi_we_m_", TH, ".RData"))
+print(looHRO_PSi_we_m)
+
+
+# Compare models: shared foraging space against the null model, and prey field
+# overlap beyond shared foraging space
+loo_compare(loo0_we_m, looHRO_we_m)
+loo_compare(looHRO_we_m, looHRO_PSi_we_m)
+
+# Interpret
+summary(brm.mod_HRO_we_m)
+summary(brm.mod_HRO_PSi_we_m)
+pp_check(brm.mod_HRO_PSi_we_m, ndraws = 1e2, "rootogram")
+
+HRO_res$we_m <- hro_row("we_m", brm.mod0_we_m, brm.mod_PSi_we_m, brm.mod_HRO_we_m, brm.mod_HRO_PSi_we_m,
+                       loo0_we_m, looP_we_m, looHRO_we_m, looHRO_PSi_we_m, dyads_HRO$we_m)
+HRO_res$we_m
+Table1$we_m <- table1_rows("we_m", brm.mod_PSi_we_m, brm.mod_HRO_we_m, brm.mod_HRO_PSi_we_m,
+                          loo0_we_m, looP_we_m, looHRO_we_m, looHRO_PSi_we_m, dyads_HRO$we_m)
+Table1$we_m
+rm(brm.mod_HRO_we_m, brm.mod_HRO_PSi_we_m); gc()
+```
+#### Eastern gulf females
+
+```{r HRO Eastern gulf females, echo=TRUE}
+# null and PSi models of this group (removed from memory after section 4.4)
+brm.mod0_ea_f <- load_obj(paste0(mod_dir, "brm.mod0_ea_f_", TH, ".RData"))
+brm.mod_PSi_ea_f <- load_obj(paste0(mod_dir, "brm.mod_PSi_ea_f_", TH, ".RData"))
+loo0_ea_f <- load_obj(paste0(mod_dir, "loo0_ea_f_", TH, ".RData"))
+looP_ea_f <- load_obj(paste0(mod_dir, "looP_ea_f_", TH, ".RData"))
+
+# SRI ~ HRO
+# brm.mod_HRO_ea_f <- brm(formula= x | trials(x + yi + yk) ~ HRO + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    dyads_HRO$ea_f,
+#                     seed = 123, chains = 6, cores = 6,
+#                     iter = 10000, warmup = 5000,
+#                     save_pars = save_pars(all = TRUE),  # required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_HRO_ea_f, file = paste0(hro_dir, "brm.mod_HRO_ea_f_", TH, ".RData"))
+brm.mod_HRO_ea_f <- load_obj(paste0(hro_dir, "brm.mod_HRO_ea_f_", TH, ".RData"))
+
+#model Diagnostics
+# looHRO_ea_f <- loo(brm.mod_HRO_ea_f, pointwise = TRUE)   # pointwise: memory
+# save(looHRO_ea_f, file = paste0(hro_dir, "looHRO_ea_f_", TH, ".RData"))
+looHRO_ea_f <- load_obj(paste0(hro_dir, "looHRO_ea_f_", TH, ".RData"))
+print(looHRO_ea_f)
+
+
+# SRI ~ HRO + PSi
+# brm.mod_HRO_PSi_ea_f <- brm(formula= x | trials(x + yi + yk) ~ HRO + PSi + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    dyads_HRO$ea_f,
+#                     seed = 123, chains = 6, cores = 6,
+#                     iter = 10000, warmup = 5000,
+#                     save_pars = save_pars(all = TRUE),  # required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_HRO_PSi_ea_f, file = paste0(hro_dir, "brm.mod_HRO_PSi_ea_f_", TH, ".RData"))
+brm.mod_HRO_PSi_ea_f <- load_obj(paste0(hro_dir, "brm.mod_HRO_PSi_ea_f_", TH, ".RData"))
+
+#model Diagnostics
+# looHRO_PSi_ea_f <- loo(brm.mod_HRO_PSi_ea_f, pointwise = TRUE)   # pointwise: memory
+# save(looHRO_PSi_ea_f, file = paste0(hro_dir, "looHRO_PSi_ea_f_", TH, ".RData"))
+looHRO_PSi_ea_f <- load_obj(paste0(hro_dir, "looHRO_PSi_ea_f_", TH, ".RData"))
+print(looHRO_PSi_ea_f)
+
+
+# Compare models: shared foraging space against the null model, and prey field
+# overlap beyond shared foraging space
+loo_compare(loo0_ea_f, looHRO_ea_f)
+loo_compare(looHRO_ea_f, looHRO_PSi_ea_f)
+
+# Interpret
+summary(brm.mod_HRO_ea_f)
+summary(brm.mod_HRO_PSi_ea_f)
+pp_check(brm.mod_HRO_PSi_ea_f, ndraws = 1e2, "rootogram")
+
+HRO_res$ea_f <- hro_row("ea_f", brm.mod0_ea_f, brm.mod_PSi_ea_f, brm.mod_HRO_ea_f, brm.mod_HRO_PSi_ea_f,
+                       loo0_ea_f, looP_ea_f, looHRO_ea_f, looHRO_PSi_ea_f, dyads_HRO$ea_f)
+HRO_res$ea_f
+Table1$ea_f <- table1_rows("ea_f", brm.mod_PSi_ea_f, brm.mod_HRO_ea_f, brm.mod_HRO_PSi_ea_f,
+                          loo0_ea_f, looP_ea_f, looHRO_ea_f, looHRO_PSi_ea_f, dyads_HRO$ea_f)
+Table1$ea_f
+rm(brm.mod_HRO_ea_f, brm.mod_HRO_PSi_ea_f, brm.mod0_ea_f, brm.mod_PSi_ea_f); gc()
+```
+#### Eastern gulf males
+
+```{r HRO Eastern gulf males, echo=TRUE}
+# null and PSi models of this group (removed from memory after section 4.4)
+brm.mod0_ea_m <- load_obj(paste0(mod_dir, "brm.mod0_ea_m_", TH, ".RData"))
+brm.mod_PSi_ea_m <- load_obj(paste0(mod_dir, "brm.mod_PSi_ea_m_", TH, ".RData"))
+loo0_ea_m <- load_obj(paste0(mod_dir, "loo0_ea_m_", TH, ".RData"))
+looP_ea_m <- load_obj(paste0(mod_dir, "looP_ea_m_", TH, ".RData"))
+
+# SRI ~ HRO
+# brm.mod_HRO_ea_m <- brm(formula= x | trials(x + yi + yk) ~ HRO + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    dyads_HRO$ea_m,
+#                     seed = 123, chains = 8, cores = 8,
+#                     iter = 15000, warmup = 7500,
+#                     save_pars = save_pars(all = TRUE),  # required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_HRO_ea_m, file = paste0(hro_dir, "brm.mod_HRO_ea_m_", TH, ".RData"))
+brm.mod_HRO_ea_m <- load_obj(paste0(hro_dir, "brm.mod_HRO_ea_m_", TH, ".RData"))
+
+#model Diagnostics
+# looHRO_ea_m <- loo(brm.mod_HRO_ea_m, pointwise = TRUE)   # pointwise: memory
+# save(looHRO_ea_m, file = paste0(hro_dir, "looHRO_ea_m_", TH, ".RData"))
+looHRO_ea_m <- load_obj(paste0(hro_dir, "looHRO_ea_m_", TH, ".RData"))
+print(looHRO_ea_m)
+
+
+# SRI ~ HRO + PSi
+# brm.mod_HRO_PSi_ea_m <- brm(formula= x | trials(x + yi + yk) ~ HRO + PSi + (1|mm(Individual_i, Individual_k)),
+#                     family=  zero_inflated_binomial,
+#                     prior=   c(prior(normal(0, 1), class= Intercept),
+#                                prior(normal(0, 1), class= b),
+#                                prior(cauchy(0, 1), class= sd),
+#                                prior(normal(0, 2), class= zi)),
+#                     data=    dyads_HRO$ea_m,
+#                     seed = 123, chains = 8, cores = 8,
+#                     iter = 15000, warmup = 7500,
+#                     save_pars = save_pars(all = TRUE),  # required for moment matching
+#                     control= list(adapt_delta= .99, max_treedepth= 15))
+# save(brm.mod_HRO_PSi_ea_m, file = paste0(hro_dir, "brm.mod_HRO_PSi_ea_m_", TH, ".RData"))
+brm.mod_HRO_PSi_ea_m <- load_obj(paste0(hro_dir, "brm.mod_HRO_PSi_ea_m_", TH, ".RData"))
+
+#model Diagnostics
+# looHRO_PSi_ea_m <- loo(brm.mod_HRO_PSi_ea_m, pointwise = TRUE)   # pointwise: memory
+# save(looHRO_PSi_ea_m, file = paste0(hro_dir, "looHRO_PSi_ea_m_", TH, ".RData"))
+looHRO_PSi_ea_m <- load_obj(paste0(hro_dir, "looHRO_PSi_ea_m_", TH, ".RData"))
+print(looHRO_PSi_ea_m)
+
+
+# Compare models: shared foraging space against the null model, and prey field
+# overlap beyond shared foraging space
+loo_compare(loo0_ea_m, looHRO_ea_m)
+loo_compare(looHRO_ea_m, looHRO_PSi_ea_m)
+
+# Interpret
+summary(brm.mod_HRO_ea_m)
+summary(brm.mod_HRO_PSi_ea_m)
+pp_check(brm.mod_HRO_PSi_ea_m, ndraws = 1e2, "rootogram")
+
+HRO_res$ea_m <- hro_row("ea_m", brm.mod0_ea_m, brm.mod_PSi_ea_m, brm.mod_HRO_ea_m, brm.mod_HRO_PSi_ea_m,
+                       loo0_ea_m, looP_ea_m, looHRO_ea_m, looHRO_PSi_ea_m, dyads_HRO$ea_m)
+HRO_res$ea_m
+Table1$ea_m <- table1_rows("ea_m", brm.mod_PSi_ea_m, brm.mod_HRO_ea_m, brm.mod_HRO_PSi_ea_m,
+                          loo0_ea_m, looP_ea_m, looHRO_ea_m, looHRO_PSi_ea_m, dyads_HRO$ea_m)
+Table1$ea_m
+rm(brm.mod_HRO_ea_m, brm.mod_HRO_PSi_ea_m, brm.mod0_ea_m, brm.mod_PSi_ea_m); gc()
+```
+
+### 4.7 Summary of the HRO models for all groups
+
+```{r HRO summary table, echo=TRUE}
+HRO_summary <- bind_rows(HRO_res)
+fmt <- function(x, d = 1) formatC(x, format = "f", digits = d, big.mark = ",")
+# beta and 95% CI of one predictor from the estimate text ("HRO: 2.59 (2.39 - 2.8)")
+get_beta <- function(s, pred) sub(paste0(".*", pred, ": ([^;]*).*"), "\\1", s)
+
+HRO_table <- HRO_summary %>%
+  transmute(Group = recode(group, we_f = "Western gulf females", we_m = "Western gulf males",
+                           ea_f = "Eastern gulf females", ea_m = "Eastern gulf males"),
+            n_obs = fmt(n_obs, 0), N_ind = N_ind,
+            `r(PSi, HRO)` = fmt(r_PSi_HRO, 2),
+            `dELPD HRO vs null` = paste(fmt(dELPD_HRO_null), "±", fmt(SE_HRO_null)),
+            `dELPD HRO + PSi vs HRO` = paste(fmt(dELPD_HROPSi_HRO), "±", fmt(SE_HROPSi_HRO)),
+            `beta HRO (HRO model)` = get_beta(beta_HRO_model, "HRO"),
+            `beta HRO (HRO + PSi)` = get_beta(beta_HRO_PSi_model, "HRO"),
+            `beta PSi (HRO + PSi)` = get_beta(beta_HRO_PSi_model, "PSi"),
+            `R2c null / PSi / HRO / HRO + PSi` = paste(fmt(R2_null, 3), fmt(R2_PSi, 3),
+                                                       fmt(R2_HRO, 3), fmt(R2_HRO_PSi, 3), sep = " / "),
+            `R2c HRO + PSi 95% CI` = paste(fmt(R2_HRO_PSi_lo, 3), "-", fmt(R2_HRO_PSi_hi, 3)),
+            `max Rhat` = fmt(pmax(HRO_maxRhat, HROPSi_maxRhat), 3),
+            `min ESS` = fmt(pmin(HRO_minESS, HROPSi_minESS), 0),
+            `Pareto k > 0.7 (HRO / HRO + PSi)` = paste(HRO_k07, "/", HROPSi_k07))
+knitr::kable(HRO_table)
+
+write.csv(HRO_summary, paste0(out_dir, "HRO_models_summary_all_TH", TH, ".csv"), row.names = FALSE)
+write.csv(HRO_table, paste0(out_dir, "HRO_models_table_TH", TH, ".csv"), row.names = FALSE)
+
+# Table 1: all models of the four groups (each compared with the model it extends);
+# groups ordered as in Table 1
+Table1_all <- bind_rows(Table1[c("we_f", "ea_f", "we_m", "ea_m")]) %>%
+  mutate(group = recode(group, we_f = "Western gulf females", we_m = "Western gulf males",
+                        ea_f = "Eastern gulf females", ea_m = "Eastern gulf males"))
+knitr::kable(Table1_all)
+write.csv(Table1_all, paste0(out_dir, "Table1_social_models_TH", TH, ".csv"), row.names = FALSE)
+```
+
+**Interpretation:** shared foraging space explains most of the variation in association (R²_c of the HRO model), but in all four groups the model including HRO and PSi outperforms the model including only HRO: at a given overlap of foraging areas, dyads with more similar prey field use associate more. The effect is smallest in the eastern gulf males, where PSi and HRO are most strongly correlated and association depends least on foraging space.
+
+# 5. Hierarchical Analyses
+### 5.1 Hierarchical Visualisation
+
+```{r Hierarchical Visualisation, echo=TRUE}
+library(dendextend)
+library(tidygraph)
+library(dplyr)
+library(igraph)
+
+color_branches_pure <- function(dend, leaf_cols, mixed_col = "grey85") {
+  color_node <- function(d) {
+    if (is.leaf(d)) {
+      lab <- attr(d, "label")
+      attr(d, "edgePar") <- list(col = leaf_cols[lab], lwd = 3)
+      return(d)
+    }
+    d[[1]] <- color_node(d[[1]])
+    d[[2]] <- color_node(d[[2]])
+    leaves_below <- labels(d)
+    cols_below <- leaf_cols[leaves_below]
+    if (length(unique(cols_below)) == 1) {
+      attr(d, "edgePar") <- list(col = unique(cols_below), lwd = 2)
+    } else {
+      attr(d, "edgePar") <- list(col = mixed_col, lwd = 2)
+    }
+    return(d)
+  }
+  color_node(dend)
+}
+
+.prepare_and_plot_dend <- function(tidy_net, ind_inf_all, method, title_text, 
+                                    show_legend = TRUE) {
+  ig <- as.igraph(tidy_net)
+  E(ig)$dist <- 1 - E(ig)$weight
+  D <- igraph::distances(ig, weights = E(ig)$dist)
+  D[is.infinite(D)] <- max(D[is.finite(D)]) * 1.1
+  
+  hc   <- hclust(as.dist(D), method = method)
+  dend <- as.dendrogram(hc)
+  # y_shift_val <- -max(D[is.finite(D)]) * 0.06
+  
+  node_tbl <- tidy_net %>% activate(nodes) %>% as_tibble()
+  node_tbl <- left_join(node_tbl,
+                        ind_inf_all[, c("ID_project","predominant_biotic_zone","SI_sh")],
+                        by = c("name" = "ID_project"))
+  
+  comm_vec  <- setNames(node_tbl$predominant_biotic_zone, node_tbl$name)
+  leaf_comm <- factor(comm_vec[labels(dend)], levels = c("1","2","3","4","5","none"))
+  cols      <- setNames(c(ClusterPalette_ge(5), "black"), c("1","2","3","4","5","none"))
+  leaf_cols <- cols[as.character(leaf_comm)]
+  leaf_cols[is.na(leaf_cols)] <- "black"
+  leaf_cols_named <- setNames(leaf_cols, labels(dend))
+
+  dend_colored <- color_branches_pure(dend, leaf_cols_named, mixed_col = "grey85")
+  dend_nolabel <- dendextend::set(dend_colored, "labels", 
+                                   rep("", length(labels(dend))))
+  
+  plot(dend_nolabel, main = "", axes = TRUE, 
+       ylab = "Distance", leaflab = "none",
+       cex.axis = 1.5,
+       cex.lab  = 1.5)
+  title(main = title_text, cex.main = 1.8, font.main = 1, line = 2)
+  
+  # dendextend::colored_bars(
+  #   colors               = matrix(leaf_cols, ncol = 1),
+  #   dend                 = dend_colored,
+  #   rowLabels            = "",
+  #   sort_by_labels_order = FALSE,
+  #   y_scale              = 0.4,
+  #   y_shift              = y_shift_val,
+  #   text_shift           = 0.5
+  # )
+  
+  if (show_legend) {
+    usr <- par("usr")
+    legend(
+      x = usr[2] * 1.01, y = usr[4],
+      legend = c("A","B","C","D","E","None"),
+      fill   = c(ClusterPalette_ge(5), "black"), 
+      border = NA, bty = "n", cex = 1.2,
+      title  = "Prey field", title.font = 2
+    )
+  }
+}
+
+# --- SINGLE plot wrapper ---
+plot_dendrogram_paper <- function(tidy_net, ind_inf_all, method = "complete",
+                                   title_text, output_file = "dendrogram.pdf",
+                                   width = 10, height = 6) {
+  library(igraph); library(tidygraph); library(dendextend)
+  pdf(output_file, width = width, height = height)
+  old_par <- par(no.readonly = TRUE)
+  on.exit({ par(old_par); dev.off() })
+  par(mar = c(4, 8, 4, 10), xpd = TRUE)
+  .prepare_and_plot_dend(tidy_net, ind_inf_all, method, title_text, show_legend = TRUE)
+  message("Saved to: ", output_file)
+}
+
+# Single plots
+plot_dendrogram_paper(tidy_net_we_f, ind_inf, "complete", "Western Females", paste0(out_dir, "dendrogram_we_f_",TH,".pdf"))
+plot_dendrogram_paper(tidy_net_ea_f, ind_inf, "complete", "Eastern Females", paste0(out_dir, "dendrogram_ea_f_",TH,".pdf"))
+plot_dendrogram_paper(tidy_net_we_m, ind_inf, "complete", "Western Males",   paste0(out_dir, "dendrogram_we_m_",TH,".pdf"))
+plot_dendrogram_paper(tidy_net_ea_m, ind_inf, "complete", "Eastern Males",   paste0(out_dir, "dendrogram_ea_m_",TH,".pdf"))
+
+# Combined 2x2 (SI Fig. S10)
+nets   <- list(tidy_net_we_f, tidy_net_ea_f, tidy_net_we_m, tidy_net_ea_m)
+titles <- c("Western Females", "Eastern Females", "Western Males", "Eastern Males")
+
+for (i in seq_along(nets)) {
+  png(paste0(out_dir, "tmp_dend_", i, ".png"), width = 10, height = 7, units = "in", res = 150)
+  par(mar = c(4, 8, 4, 10), xpd = TRUE)
+  .prepare_and_plot_dend(nets[[i]], ind_inf, "complete", titles[i], show_legend = (i == 2))
+  dev.off()
+}
+
+library(magick)
+imgs <- lapply(paste0(out_dir, "tmp_dend_", 1:4, ".png"), image_read)
+top    <- image_append(c(imgs[[1]], imgs[[2]]))
+bottom <- image_append(c(imgs[[3]], imgs[[4]]))
+combined <- image_append(c(top, bottom), stack = TRUE)
+image_write(combined, paste0(out_dir, "dendrograms_all_", TH, ".png"), 
+            density = 150, quality = 100)
+
+file.remove(paste0(out_dir, "tmp_dend_", 1:4, ".png"))
+```
+
+
+# 6. Additional checks
+
+These checks are not part of the main analysis. They run only with `run_backup_checks <- TRUE` in the setup chunk (the MRQAP permutations take about 30 min). Outputs: `output/5_NicheOverlapSociality/HomeRangeCheck/`.
+
+1. **Linear check (MRQAP):** `SRI ~ HRO`, `SRI ~ PSi` and `SRI ~ HRO + PSi` with double-semi-partialling (`asnipe::mrqap.dsp`), with the unique and shared parts of the explained variance. This linear model on the SRI has no zero inflation and no random effects for the individuals in each dyad; the models of section 4.6 are the main analysis.
+2. **Foraging vs social home range size:** 95% kernel areas from the foraging and from the non-foraging surveys of each individual. Is the social range larger than the foraging range?
+3. **Own social vs own foraging range:** Bhattacharyya's affinity (BA) between each individual's social and foraging range, compared with the overlap between its foraging range and the social ranges of the other individuals of the same group, and the share of non-foraging sightings in the individual's predominant foraging prey field. Does social life take place in the same areas and prey fields as foraging?
+
+```{r backup MRQAP and home range size, echo=TRUE, eval=run_backup_checks}
+check_dir <- paste0(out_dir, "HomeRangeCheck/")
+dir.create(check_dir, showWarnings = FALSE)
+set.seed(123)
+
+# FORAGING surveys (no calves), one per day, of the individuals of the SRI
+data_for_chk <- data %>%
+  filter(activityPrimaryText == "Forage", is_calf == "no",
+         ID_project %in% unique(data_r$ID_project)) %>%
+  group_by(Date, ID_project) %>% slice(1) %>% ungroup()
+# non-foraging sightings with coordinates (data_r_* were reduced to id/ID_project/year in 4.2)
+data_soc_chk <- data %>%
+  filter(activityPrimaryText != "Forage", is_calf == "no") %>%
+  group_by(Date, ID_project) %>% slice(1) %>% ungroup() %>%
+  filter(ID_project %in% unique(data_r$ID_project))
+
+get_UD <- function(d, ids) {
+  d <- filter(d, ID_project %in% ids)
+  pts <- SpatialPointsDataFrame(coords = d[, c("longitude", "latitude")],
+                                data = data.frame(id = d$ID_project))
+  bb <- bbox(pts); buf <- 3000
+  gr <- expand.grid(x = seq(bb[1, 1] - buf, bb[1, 2] + buf, by = 250),
+                    y = seq(bb[2, 1] - buf, bb[2, 2] + buf, by = 250))
+  coordinates(gr) <- ~ x + y; gridded(gr) <- TRUE
+  kernelUD(pts[, "id"], h = "href", grid = gr)
+}
+get_area <- function(ud) unlist(kernel.area(ud, percent = 95, unin = "m", unout = "km2"))
+psi_matrix <- function(psi, ids) {
+  m <- matrix(NA, length(ids), length(ids), dimnames = list(ids, ids))
+  p <- filter(psi, Individual_i %in% ids, Individual_k %in% ids)
+  m[cbind(p$Individual_i, p$Individual_k)] <- p$PSi
+  m[cbind(p$Individual_k, p$Individual_i)] <- p$PSi
+  diag(m) <- 1; m
+}
+# R2 of an MRQAP fit: 1 - SS_residual / SS_total
+r2 <- function(fit) { y <- fit$fitted.values + fit$residuals
+                      1 - sum(fit$residuals^2) / sum((y - mean(y))^2) }
+zs <- function(m) { od <- row(m) != col(m); m[od] <- (m[od] - mean(m[od])) / sd(m[od]); m }
+
+groups <- list(we_f = c(2, "female"), ea_f = c(1, "female"), we_m = c(2, "male"), ea_m = c(1, "male"))
+SRIs <- list(we_f = SRI_we_f, ea_f = SRI_ea_f, we_m = SRI_we_m, ea_m = SRI_ea_m)
+res <- list(); areas <- data.frame()
+for (g in names(groups)) {
+  proj <- as.numeric(groups[[g]][1]); sx <- groups[[g]][2]
+  SRI <- SRIs[[g]]; ids <- rownames(SRI)
+  PSI <- psi_matrix(if (proj == 1) psi_pw_ea else psi_pw_we, ids)
+  ud_for <- get_UD(filter(data_for_chk, project == proj), ids)
+  ud_soc <- get_UD(filter(data_soc_chk, project == proj, sex == sx), ids)
+  HRO_for <- kerneloverlaphr(ud_for, method = "UDOI", percent = 95, conditional = TRUE)[ids, ids]
+  areas <- rbind(areas, data.frame(group = g, ID_project = ids,
+                                   area_foraging = get_area(ud_for)[ids],
+                                   area_social = get_area(ud_soc)[ids]))
+  ut <- upper.tri(SRI) & !is.na(PSI)
+  PSI0 <- PSI; PSI0[is.na(PSI0)] <- 0
+  HROz <- zs(HRO_for); PSIz <- zs(PSI0)
+  mq     <- asnipe::mrqap.dsp(SRI ~ HROz + PSIz, randomisations = 1000, directed = "undirected")
+  mq_hro <- asnipe::mrqap.dsp(SRI ~ HROz, randomisations = 100, directed = "undirected")
+  mq_psi <- asnipe::mrqap.dsp(SRI ~ PSIz, randomisations = 100, directed = "undirected")
+  res[[g]] <- data.frame(group = g, N_ind = length(ids), n_dyads = sum(ut),
+                         r_PSi_HROforaging = cor(PSI[ut], HRO_for[ut]),
+                         R2_HRO_only = r2(mq_hro), R2_PSi_only = r2(mq_psi), R2_HRO_PSi = r2(mq),
+                         unique_PSi = r2(mq) - r2(mq_hro), unique_HRO = r2(mq) - r2(mq_psi),
+                         shared = r2(mq_hro) + r2(mq_psi) - r2(mq),
+                         b_HRO = unname(mq$coefficients[2]), p_HRO = unname(mq$P.values[2]),
+                         b_PSi = unname(mq$coefficients[3]), p_PSi = unname(mq$P.values[3]))
+}
+mrqap_res <- bind_rows(res); mrqap_res
+write.csv(mrqap_res, paste0(check_dir, "HRO_PSi_MRQAP_TH", TH, ".csv"), row.names = FALSE)
+
+area_sum <- areas %>% group_by(group) %>%
+  summarise(median_foraging_km2 = median(area_foraging), median_social_km2 = median(area_social),
+            median_ratio_social_to_foraging = median(area_social / area_foraging),
+            share_social_larger = mean(area_social > area_foraging),
+            p_wilcoxon = wilcox.test(area_social, area_foraging, paired = TRUE)$p.value)
+area_sum
+write.csv(areas, paste0(check_dir, "HomeRange_area_foraging_vs_social_TH", TH, ".csv"), row.names = FALSE)
+write.csv(area_sum, paste0(check_dir, "HomeRange_area_summary_TH", TH, ".csv"), row.names = FALSE)
+```
+
+```{r backup social vs foraging range, echo=TRUE, eval=run_backup_checks}
+# own social vs own foraging range (Bhattacharyya's affinity), and vs other individuals
+res_ba <- data.frame()
+for (proj in c(2, 1)) for (sx in c("female", "male")) {
+  ids <- unique(filter(data_soc_chk, project == proj, sex == sx)$ID_project)
+  d <- bind_rows(mutate(filter(data_for_chk, ID_project %in% ids), what = "for"),
+                 mutate(filter(data_soc_chk, ID_project %in% ids), what = "soc")) %>%
+       mutate(key = paste(ID_project, what, sep = "|"))
+  pts <- SpatialPointsDataFrame(d[, c("longitude", "latitude")], data.frame(key = d$key))
+  bb <- bbox(pts); buf <- 3000
+  gr <- expand.grid(x = seq(bb[1, 1] - buf, bb[1, 2] + buf, by = 250),
+                    y = seq(bb[2, 1] - buf, bb[2, 2] + buf, by = 250))
+  coordinates(gr) <- ~ x + y; gridded(gr) <- TRUE
+  ud <- kernelUD(pts[, "key"], h = "href", grid = gr)
+  ba <- kerneloverlaphr(ud, method = "BA", percent = 95, conditional = TRUE)
+  m <- ba[paste(ids, "for", sep = "|"), paste(ids, "soc", sep = "|")]   # rows foraging, cols social
+  res_ba <- rbind(res_ba, data.frame(project = proj, sex = sx, ID_project = ids,
+                                     BA_own = diag(m),
+                                     BA_others = sapply(seq_along(ids), function(i) mean(m[i, -i]))))
+}
+# share of sightings in the predominant foraging prey field: foraging vs non-foraging
+pf <- data_for_chk %>% count(ID_project, biotic_zone) %>%
+  group_by(ID_project) %>% slice_max(n, n = 1, with_ties = FALSE) %>%
+  dplyr::select(ID_project, pred_pf = biotic_zone)
+share <- bind_rows(mutate(data_for_chk, what = "foraging"), mutate(data_soc_chk, what = "social")) %>%
+  filter(ID_project %in% res_ba$ID_project, !is.na(biotic_zone)) %>%
+  left_join(pf, by = "ID_project") %>%
+  group_by(ID_project, what) %>%
+  summarise(share_pred_pf = mean(biotic_zone == pred_pf), .groups = "drop") %>%
+  pivot_wider(names_from = what, values_from = share_pred_pf, names_prefix = "share_")
+res_ba <- left_join(res_ba, share, by = "ID_project")
+summ_ba <- res_ba %>% group_by(project, sex) %>%
+  summarise(N = n(), median_BA_own = median(BA_own), median_BA_others = median(BA_others),
+            share_own_higher = mean(BA_own > BA_others),
+            median_share_foraging = median(share_foraging, na.rm = TRUE),
+            median_share_social = median(share_social, na.rm = TRUE), .groups = "drop")
+summ_ba
+write.csv(res_ba, paste0(check_dir, "Social_vs_foraging_range_TH", TH, ".csv"), row.names = FALSE)
+write.csv(summ_ba, paste0(check_dir, "Social_vs_foraging_range_summary_TH", TH, ".csv"), row.names = FALSE)
+```

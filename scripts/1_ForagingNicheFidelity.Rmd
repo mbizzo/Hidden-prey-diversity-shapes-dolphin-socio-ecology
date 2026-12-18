@@ -1,0 +1,2469 @@
+---
+title: "Foraging Niche Fidelity 1998-2024"
+author: "Manuela Bizzozzero"
+date: "`r Sys.Date()`"
+output:
+  html_document: default
+subtitle: "TH=0.4, Min=10, Shannon obs., 98-24, all groups"
+knit: (function(inputFile, encoding) rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(dirname(inputFile), "../renders"), output_file = "1_ForagingNicheFidelity.html"))
+---
+
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(fig.path = "../output/1_ForagingNicheFidelity/chunk_plots/")
+out_dir <- "../output/1_ForagingNicheFidelity/"   # all outputs of this script go here
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# reuse the saved workspace (written at the end of this script) for the slow Monte Carlo randomisation of
+# section 6 (9,999 draws) if it exists; set use_saved_workspace to FALSE to re-run it
+ws_file <- paste0(out_dir, "WS04.RData")
+use_saved_workspace <- file.exists(ws_file)
+if (use_saved_workspace) load(ws_file)
+TH=0.4
+
+```
+
+
+# Summary
+This script is part of the analyses of Bizzozzero et al., *Environmental DNA reveals individual specialisation, social assortment, and site fidelity across a marine heatwave in dolphins*. It calculates the individual and population specialisation indices (S_I, S_P) and their Monte Carlo null model (Results; SI Figs. S3–S5), the predominant prey field per reference period, prey field fidelity and the prey field change at foraging locations (Results, Fig. 3; SI Table S3), and the pairwise prey field overlap PS_I used in the social analyses.
+
+This script investigates the foraging niche specialisation of the bottlenose dolphins in Shark Bay. The differernt foraging niches are defined using eDNA-based biotic zones (Bizzozzero et al., 2025). This model classified biotic zones of Shark Bay for the years 2002, 2010, 2014, 2016, and 2021.
+   - Classifications assume no changes in bathymetry, channel areas, or salinity gradients, but account for variations in seagrass extent.
+These niches are thus discrete entities, and the foraging occurences of each individual can be used as a measure of dietary choices. 
+
+There are several indices one can calculate to parameterise individual specialisations using discrete diet entities.
+
+Let N be a matrix of diet data, where elements nij represent the number of foraging occurences of individual i's that fall in biotic zone (i.e, niche) j. This raw data matrix is then transformed into a proportion matrix P, with elements pij describing the proportion of the jth resource category in individual (or phenotype) i's diet. 
+
+Where: 
+The indivuals observed proportion of foraging occurences in each zone:
+
+$$
+p_{ij} = \frac{n_{ij}}{\sum_j n_{ij}}
+$$
+The indivuals total foraging occurences over all foraging occurences in the data is: 
+
+$$
+p_{i\cdot} = \frac{\sum_j n_{ij}}{\sum_i \sum_j n_{ij}}
+$$
+
+The proportion of foraging occurences in each biotic zone (i.e., niche):
+
+$$
+q_j = \frac{\sum_i n_{ij}}{\sum_i \sum_j n_{ij}}
+$$
+
+
+### Roughgarden's (1972, 1979) Specialisation Index
+
+Roughgarden (1972) proposed that the total niche width (TNW) of a population could be partitioned into two components: the variation in resource use within individuals (the within-individual component, WIC) and the variation between individuals (the between-individual component, BIC), expressed as TNW = WIC + BIC. However, the WIC/TNW framework is primarily applicable to continuous diet data. To adapt this approach for discrete data, such as the frequency of alternative prey taxa in diets, Roughgarden (1979:510) suggested using the Shannon-Weaver index as a proxy for variance.
+The calculations suggested by Bolnick (2002) would yield an Specialisation index over the whole population but later studies such as Riveron (2021) used the same frame work to calculate also individual indices of specialisation. 
+For the WIC Roughgarden suggested using the Shannon index, here we used both Shannon and Simpson index, as these indices weigh rare occurences differently. 
+
+1. **Within Individual Component (WIC)**:
+   - WIC measures the diversity of biotic zones utilized by each individual.
+   - As a measure of diversity we used the **Shannon-Index**, **Simpson-Index**
+  For the whole populations: 
+  
+$$
+WIC_{sh} = \sum_i p_i \cdot \left( -\sum_j p_{ij} \ln p_{ij} \right)
+$$
+$$
+WIC_{sim} = \sum_i p_i \cdot \left( 1 -\sum_j p_{ij}^2\right)
+$$
+  
+  For each individual: 
+
+$$
+WIC_{sh} = ( -\sum_j p_{ij} \ln p_{ij})
+$$
+$$
+WIC_{sim} = ( 1 -\sum_j p_{ij}^2)
+$$
+
+
+2. **Total Niche Width (TNW)**:
+ The TNW measures the resource use by all individuals in the population
+
+$$
+TNW_{sh} = -\sum_i q_j \ln q_j
+$$
+$$
+TNW_{sim} = 1 -\sum_i q_j^2
+$$
+
+3. **Specialization Index (S)**:
+   - The specialization index quantifies the degree of individual specialization:
+     \[
+     S = \frac{\text{WIC}}{\text{TNW}}
+     \]
+   - A low \( S \) indicates a specialist population, while a high \( S \) indicates a generalist population
+
+
+
+### Proportional similarity index (PS) for
+Schoener (1968) and Feinsinger et al. (1981) 
+The PS measures the mean pairwise overlap between each individual and the population:
+
+$$
+PS_i = 1 - 0.5 \sum_j |p_{ij} - q_j| = \sum_j \min(p_{ij}, q_j) 
+$$
+
+For individuals that consume resources in direct proportion to the population as a whole, PSi will equal 1. The population-wide prevalence of individual specialization (IS) is then measured by the average of individuals' PSi values.
+
+
+ 
+
+## Outline for Analysis
+
+### Objective
+The objective is to calculate the specialization index of individuals based on sightings in different biotic zones, taking into account the availability of each zone. The specialization index will help understand the degree of individual specialization compared to the population niche width.
+
+### Steps
+
+1. **Filter the data set**:
+   - Import the data and prepare it for analysis
+
+2. **Calculate Observed Proportions pij**:
+   - Compute the observed proportion of sightings for each biotic zone by individual.
+
+3. **Calculate Niche Width Components**:
+   - Compute within-individual niche width (WIC) based in Simpson and Shannon indices
+   - Compute total niche width (TNW) based on Simpson and Shannon indices
+
+4. **Calculate Specialization Index**:
+   - Compute the specialization index (SI_sh and SI_sim) for each individual based in WIC and TNW
+
+5. **Visualize the data**:
+
+6. **Randomization Test**:
+   - Randomize the data per reference year by generating random zone assignments according to the area of availability of that zone.
+   
+7. **Assign significant predominant niche**
+
+8. **Export the data**
+ 
+9. **Stability over Time**
+   - Assess the specialisation assignments over the different time periods
+   
+10. **Calculate pairwise niche overlaps**
+   - Using the PSi we can also calulate pairwise niche overlaps
+
+
+```{r loading packages and env data , warning = FALSE, message=FALSE}
+#packages
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(sf)
+library(cowplot)
+
+#color palettes
+ClusterPalette_ge<-colorRampPalette(c("#D8B88A", "#338C6B", "#260C51", "#1F78B4", "#76D7C4"))
+full_vik <- scico::scico(n = 256, palette = "vik")
+custom_vik <- full_vik[1:128]  
+custom_vik_colors <- function(n) {
+  colorRampPalette(custom_vik)(n)
+}
+labels= c("1" = "A", "2" = "B", "3" = "C", "4" = "D", "5" = "E")
+
+# Maps
+# Coastline Australia 
+crs<- "+proj=utm +zone=49 +south +ellps=GRS80 +units=m +no_defs "
+AUS <- st_read(dsn = "../data/maps/coastline/AUS_complete.shp")
+AUS_utm <- st_transform(AUS, crs = crs)
+load("../data/maps/ROI_GRS80.RData")
+AUS_crop <- st_crop(AUS_utm, ROI)
+
+# Environmental Stack
+file_list <- list.files(path = "../data/maps/environment_500m/", 
+                        pattern = ".tif", full.names = TRUE, all.files = TRUE)
+env_stack <- terra::rast(file_list)
+names(env_stack)
+
+bat_df<- as.data.frame(env_stack$Bat_AUS_reproj_500, xy = T)
+bat_df<- na.omit(bat_df)
+```
+# 1. Filter the data set
+
+To prepare the dataset for this analysis, the following filters were applied to ensure the inclusion of relevant and independent foraging sightings:
+
+1. **Foraging Surveys Only**: Included only sightings where the primary activity was foraging.
+2. **Exclude Calves**: Removed sightings of calves (`is_calf = "no"`).
+3. **One Sighting per Individual per Day**: Selected only one sighting per individual per day to ensure independence of foraging bouts.
+4. **Include Known Individuals Only**: Removed sightings of unidentified individuals (i.e., IDs starting with digits).
+5. **Known Biotic Zones**: Included only sightings where the biotic zone information was known.
+6. **Minimum Sightings Threshold**: Included only individuals with at least **10** sightings to ensure sufficient data for analysis.
+
+
+```{r data-filtering , warning = F}
+data<- read.csv(paste0("../data/compiled_data_TH", TH, "_98.csv"))
+head(data)
+area_perc_ea<- read.csv(paste0("../data/coverage_results_Ea_98", TH, ".csv"))
+area_perc_we<- read.csv(paste0("../data/coverage_results_We_98", TH, ".csv"))
+
+data$biotic_zone<- as.factor(data$biotic_zone)
+
+# Only foraging sightings
+data_r <- filter(data, activityPrimaryText == "Forage")
+
+# Only adult individuals
+data_r <- filter(data_r, is_calf == "no")
+#data_r <- filter(data_r, age >9)
+
+# Only non-mixed groups
+# data_r <- filter(data_r, grp_comp != "mixed" & grp_comp != "unknown")
+# data_r <- filter(data_r, sex != "mixed")
+
+# No consortships (only in DB since 2015)
+# data_r <- filter(data_r, cons_pres != "yes")
+# data_r <- filter(data_r, year >= 2015)
+
+
+#Only one sighting per day per individual
+data_r <- data_r %>%
+  group_by(Date, ID_project) %>%
+  slice(1) %>%  # Select the first record for each individual per day
+  ungroup()
+
+# only include known animals
+data_r <- data_r %>%
+  filter(!grepl("^\\d", id_individual))
+
+# only include sigthings with known biotic zone
+data_r <- data_r[!is.na(data_r$biotic_zone),]
+
+# # exclude spongers
+# data_r<- filter(data_r, is_sponger != "yes")
+
+# exclude years with very different percentages
+# names(data_r)
+# data_r<- filter(data_r, Ref_Year != 2014 & Ref_Year != 2016)
+
+# only include those with 2021 as reference
+#data_r<- filter(data_r, Ref_Year == 2021)
+
+# only include animals with at least 10 sightings
+sightings_per_individual <- data_r %>%
+  group_by(ID_project) %>%
+  dplyr::summarize(sightings = n(),
+            project = unique(project),
+            sex = unique(sex),.groups = "drop")
+
+ggplot(sightings_per_individual, aes(x = sightings)) +
+  geom_histogram(binwidth = 1, fill = "blue", color = "black") +
+  theme_minimal() + facet_grid(~project)+
+  geom_vline(xintercept = 10, col = "red")+
+  labs(title = "Distribution of Sightings per Individual",
+       x = "Number of Sightings",
+       y = "Frequency")
+
+include<- filter(sightings_per_individual, sightings >=10)
+data_r<- filter(data_r, ID_project %in% include$ID_project)
+table(data_r$project,data_r$sex) 
+
+# make separate data sets for each gulf
+data_r_ea<- filter(data_r, project ==1)
+data_r_we<- filter(data_r, project ==2)
+
+
+# add the centroid coordinates of each Individuals foraging occurences for plotting later
+data_r<-data_r%>%
+  group_by(ID_project)%>%
+  dplyr::mutate(cent_lon = mean(longitude),
+                   cent_lat = mean(latitude))
+
+
+# Create a t^df with individual information
+ind_inf<- data_r%>%
+  group_by(ID_project)%>%
+  dplyr::distinct(sex ,
+                   is_sponger ,
+                   project ,cent_lon,cent_lat )
+
+
+table( ind_inf$project,ind_inf$sex )
+table( data_r$project,data_r$sex )
+```
+
+# 2. Observed Proportions per Biotic Zone `(p_{ij})`
+
+Next, we calculate the observed proportions of sightings for each individual per biotic zone. These observed proportions are essential for further analysis, including the calculation of the Individual Weighted Connectivity (IWC).
+
+To achieve this, we:
+1. Compute the **observed proportion** of sightings in each biotic zone for every individual.
+2. Include biotic zones that were **never visited**, ensuring that all individuals have a complete set of proportions across all zones.
+3. Identify the **predominant biotic zone** for each individual, defined as the zone with the highest observed proportion.
+4. Visualize the observed proportions using a **heatmap**, sorted by the biotic zone with the highest observed proportion for each individual.
+
+   
+```{r obs proportions , warning = F}
+# Get a list of all biotic zones
+all_biotic_zones <- unique(data_r$biotic_zone)
+
+
+calculate_obs_proportions <- function(data, all_biotic_zones) {
+  # Compute observed proportions per biotic zone for each individual
+  observed_proportions <- data %>%
+    group_by(ID_project, biotic_zone) %>%
+    dplyr::summarize(count = n(), .groups = "drop") %>%
+    complete(ID_project, biotic_zone = all_biotic_zones, fill = list(count = 0)) %>%
+    group_by(ID_project) %>%
+    dplyr::mutate(observed_proportion = (count / sum(count)))
+
+  # Add the predominant biotic zone for each individual
+  observed_proportions <- observed_proportions %>%
+  group_by(ID_project) %>%
+  dplyr::mutate(
+    max_proportion = max(observed_proportion, na.rm = TRUE),
+    is_tie = sum(observed_proportion == max_proportion, na.rm = TRUE) > 1,
+    predominant_biotic_zone = if_else(
+      is_tie,
+      NA_character_,
+      biotic_zone[which.max(observed_proportion)]
+    )
+  ) %>%
+  ungroup() %>%
+  dplyr::select(-max_proportion, -is_tie)  
+
+  return(observed_proportions)
+}
+
+
+observed_proportions<-calculate_obs_proportions(data_r,all_biotic_zones)
+
+# all proportions per individual should add up to 1
+test<-observed_proportions%>%
+  group_by(ID_project)%>%
+  dplyr::summarize(check = sum(observed_proportion))
+
+
+# Add predominant zone tp ind_inf (for later)
+ind_inf_add<-observed_proportions%>%
+  group_by(ID_project)%>%
+  dplyr::summarize(predominant_biotic_zone = unique(predominant_biotic_zone))
+
+ind_inf_add$predominant_biotic_zone<- factor(ind_inf_add$predominant_biotic_zone, levels=c(1,2,3,4,5))
+ind_inf<-left_join(ind_inf,ind_inf_add)
+
+observed_proportions<-left_join(observed_proportions, ind_inf )
+head(observed_proportions)
+
+# split observed proportions df into separate dfs per gulf
+observed_proportions_ea<- filter(observed_proportions, project ==1)
+observed_proportions_we<- filter(observed_proportions, project ==2)
+
+# Determine the biotic zone with the highest value for each female per project
+sorting_data <- observed_proportions %>%
+  group_by(project, ID_project) %>%
+  slice_max(observed_proportion, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(project, biotic_zone, (observed_proportion)) %>%
+  dplyr::mutate(ID_project_sorted = factor(ID_project, levels = unique(ID_project)))
+
+# Update the original data with the sorted ID_project
+sorting_data <- observed_proportions %>%
+  left_join(sorting_data %>% dplyr::select(ID_project, project, ID_project_sorted), 
+            by = c("ID_project", "project")) %>%
+  dplyr::mutate(ID_project = ID_project_sorted)
+
+
+# Create the heatmap with sorted females
+ggplot(sorting_data, aes(x = biotic_zone, y = ID_project, fill = observed_proportion)) +
+  geom_tile(color = "white") +
+  facet_wrap(~project+sex, scales = "free_y", nrow = 1) + # Use `scales = "free_y"` to adjust individuals per project
+   # geom_text(data = filter(freq_data_fem, is_sponger == "yes"), color = "black",
+   #           label = "*")+
+  scale_fill_gradient(low = "white", high = "blue", name = "pij") +
+  labs(
+    title = "Heatmap of Foraging Proportions per Biotic Zone by Project",
+    x = "Biotic Zone",
+    y = "ID"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(face = "bold")
+  )
+
+ind_inf_ea<- ind_inf %>% filter(project == "1")
+ind_inf_ea_dummy<- ind_inf_ea
+ind_inf_ea_dummy$predominant_biotic_zone <- factor(
+  ind_inf_ea_dummy$predominant_biotic_zone,
+  levels = c("1", "2", "3", "4", "5", NA),
+  exclude = NULL  # this is the key — by default factor() excludes NA
+)
+ind_inf_we <- ind_inf %>% filter(project == "2")
+ind_inf_we_dummy<-ind_inf_we
+ind_inf_we_dummy$predominant_biotic_zone <- factor(
+  ind_inf_we_dummy$predominant_biotic_zone,
+  levels = c("1", "2", "3", "4", "5", NA),
+  exclude = NULL  # this is the key — by default factor() excludes NA
+)
+
+
+dummy_data <- data.frame(cent_lon = NA, 
+                           cent_lat = NA, 
+                           predominant_biotic_zone = factor(1, levels = c(1,2,3,4,5)))
+
+
+# For western gulf - add NA dummy row to force grey circle in legend
+dummy_na_we <- data.frame(
+  cent_lon = NA_real_,
+  cent_lat = NA_real_,
+  predominant_biotic_zone = factor(NA, levels = c("1","2","3","4","5"), exclude = NULL)
+)
+ind_inf_we_dummy <- rbind(ind_inf_we_dummy, dummy_na_we)
+
+# For eastern gulf - same
+dummy_na_ea <- data.frame(
+  cent_lon = NA_real_,
+  cent_lat = NA_real_,
+  predominant_biotic_zone = factor(NA, levels = c("1","2","3","4","5"), exclude = NULL)
+)
+ind_inf_ea_dummy <- rbind(ind_inf_ea_dummy, dummy_na_ea)
+
+
+
+
+# plot predominant zones on map
+my_colors <- ClusterPalette_ge(5)
+names(my_colors) <- c("1", "2", "3", "4", "5")
+
+plot_eastern <- ggplot(data = ind_inf_ea_dummy) +
+  geom_tile(data = bat_df, aes(x = x, y = y, fill = Bat_AUS_reproj_500), alpha = 0.3) +
+  scale_fill_gradientn(colors = custom_vik_colors(100), name = "Depth", limits = c(-22, 0)) +
+  geom_sf(data = st_as_sf(AUS_crop), fill = "white", col = "black") +
+  
+  ggtitle("Eastern Gulf") + theme_bw() +
+  coord_sf(xlim = range(ind_inf_ea_dummy$cent_lon, na.rm = TRUE), 
+           ylim = range(ind_inf_ea_dummy$cent_lat, na.rm = TRUE))+
+    theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),  # Rotates x-axis text
+        legend.text = element_text(size = 7),
+        axis.title.x = element_blank(),
+        axis.title.y = element_blank())+
+  geom_point(aes(x = cent_lon, y = cent_lat, col = predominant_biotic_zone),  size = 1, stroke = 2, alpha = 0.5) +
+    ggspatial::annotation_scale(
+    location = "bl",        # bottom left — adjust to "br", "tl", "tr" as needed
+    width_hint = 0.3,       # fraction of plot width
+    unit_category = "metric")+
+  scale_colour_manual(
+  values = c("1" = ClusterPalette_ge(5)[1],
+             "2" = ClusterPalette_ge(5)[2],
+             "3" = ClusterPalette_ge(5)[3],
+             "4" = ClusterPalette_ge(5)[4],
+             "5" = ClusterPalette_ge(5)[5],
+             "NA" = "grey"),
+  name = "Prey Field",
+  labels = c("1" = "A", "2" = "B", "3" = "C", "4" = "D", "5" = "E", "NA" = "Unassigned"),
+  na.value = "grey",
+  na.translate = TRUE,
+  drop = FALSE)
+
+
+# A tiny dataframe with just level 4 for the legend to show up
+d_legend <- data.frame(
+  cent_lon = NA_real_,
+  cent_lat = NA_real_,
+  predominant_biotic_zone = factor(4, levels = 1:5)
+)
+
+plot_western <- ggplot(data = ind_inf_we_dummy) +
+  geom_tile(data = bat_df, aes(x = x, y = y, fill = Bat_AUS_reproj_500), alpha = 0.3) +
+  scale_fill_gradientn(colors = custom_vik_colors(100), name = "Depth", limits = c(-22, 0)) +
+  geom_sf(data = st_as_sf(AUS_crop), fill = "white", col = "black") +
+  ggtitle("Western Gulf") + theme_bw() +
+  scale_x_continuous(limits = range(ind_inf_we$cent_lon, na.rm = TRUE)) +
+  scale_y_continuous(limits = range(ind_inf_we$cent_lat, na.rm = TRUE)) +
+    theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),  # Rotates x-axis text
+        legend.text = element_text(size = 7),
+        axis.title.x = element_blank(),
+        axis.title.y = element_blank())+
+  geom_point(aes(x = cent_lon, y = cent_lat, col = predominant_biotic_zone),  
+             size = 1, stroke = 2, alpha = 0.5) + 
+  geom_point(data = d_legend,size = 1, stroke = 2, alpha = 0.5,
+             aes(x = cent_lon, y = cent_lat, col = predominant_biotic_zone)) +
+   ggspatial::annotation_scale(
+    location = "bl",        # bottom left — adjust to "br", "tl", "tr" as needed
+    width_hint = 0.3,       # fraction of plot width
+    unit_category = "metric")+
+  scale_colour_manual(
+  values = c("1" = ClusterPalette_ge(5)[1],
+             "2" = ClusterPalette_ge(5)[2],
+             "3" = ClusterPalette_ge(5)[3],
+             "4" = ClusterPalette_ge(5)[4],
+             "5" = ClusterPalette_ge(5)[5],
+             "NA" = "grey"),
+  name = "Prey Field",
+  labels = c("1" = "A", "2" = "B", "3" = "C", "4" = "D", "5" = "E", "NA" = "Unassigned"),
+  na.value = "grey",
+  na.translate = TRUE,
+  drop = FALSE)
+
+# Combine both plots
+SI_ind_overview_plot<- ggpubr::ggarrange(plot_western,plot_eastern, common.legend = T)
+# SI Fig. S3
+png(paste0(out_dir, "SI_ind_overview_plot_", TH, ".png"), width = 9/1.4, height = 6/1.4, units = "in", res = 600)
+print(SI_ind_overview_plot)  # Explicitly print the ggplot object
+dev.off()
+
+
+```
+
+
+# 3. Calculate Niche Width Components
+
+### 3.1 Within Individual Component (WIC)
+
+The **Within Individual Component (WIC)** quantifies how uniformly each individual uses available biotic zones. Three metrics are calculated:
+
+1. **WIC (Simpson)**: Measures evenness in biotic zone use.
+2. **WIC (Shannon)**: Measures diversity in biotic zone use.
+
+
+### Variance Metrics and Their Interpretation
+
+| **Metric**                     | **Formula**                                      | **Range**             | **Meaning of Low Value**         | **Meaning of High Value**               |
+|---------------------------------|------------------------------------------------|-----------------------|-----------------------------------|-----------------------------------------|
+| **WIC (Simpson)**               | `WIC_sim = 1 - sum(p_ij^2)`                     | `[0, 1]`              | High specialization (skewed usage) | High evenness (uniform usage)          |
+| **WIC (Shannon)**               | `WIC_sh = -sum(p_ij * log(p_ij))`               | `[0, log(k)]`         | High specialization (low diversity) | High diversity and evenness            |
+
+
+The WIC is calculated for each individual first. 
+
+Then we calculate the overall WIC as a measure of the population as 
+
+\[
+p_{i\cdot} = \frac{\sum_j n_{ij}}{\sum_i \sum_j n_{ij}}
+\]
+
+
+
+```{r calculate WIC}
+
+# Step 1: Calculate wic per individual
+calculate_wic <- function(observed_proportions) {
+  library(dplyr)
+
+  # Calculate WIC based on the Shannon Index
+  wic_shannon <- observed_proportions %>%
+    group_by(ID_project) %>%
+    dplyr::summarize(
+      WIC_sh = -sum(observed_proportion * log(observed_proportion), na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  # Calculate WIC based on the Simpson Index
+  wic_simpson <- observed_proportions %>%
+    group_by(ID_project) %>%
+    dplyr::summarize(
+      WIC_sim = 1 - sum(observed_proportion^2, na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  # Merge all WIC metrics
+  wic <- wic_shannon %>%
+    left_join(wic_simpson, by = "ID_project")
+
+  return(wic)
+}
+
+
+wic<-calculate_wic(observed_proportions ) 
+head(wic)
+summary(wic$WIC_sim)
+summary(wic$WIC_sh)
+
+#add individual information
+wic<- left_join(wic, ind_inf, by = "ID_project")
+wic_ea<- filter(wic, project == 1)
+wic_we<- filter(wic, project == 2)
+
+
+# Step 2: Calculate WIC per gulf
+# calculate pi.
+# pi do. should be calulated per gulf
+calculate_pi_dot <- function(data){
+  # Compute observed proportions per biotic zone for each individual
+  pi_dot <- data %>%
+    group_by(ID_project) %>%
+    dplyr::summarize(count = n(), .groups = "drop") %>%
+    dplyr::mutate(pi_dot = (count / sum(count)))
+  }
+
+pi_dot_ea<- calculate_pi_dot(data_r_ea)
+pi_dot_we<- calculate_pi_dot(data_r_we)
+
+# Calculate overall WICs per gulf
+wic_ea<-left_join(wic_ea,pi_dot_ea)
+wic_we<-left_join(wic_we,pi_dot_we)
+
+WIC_ea<- data.frame(
+  WIC_sim = sum(wic_ea$WIC_sim* wic_ea$pi_dot),
+  WIC_sh = sum(wic_ea$WIC_sh* wic_ea$pi_dot)
+)
+
+WIC_we<- data.frame(
+  WIC_sim = sum(wic_we$WIC_sim* wic_we$pi_dot),
+  WIC_sh = sum(wic_we$WIC_sh* wic_we$pi_dot)
+)
+paste("Western Gulf Mean individual niche width WIC (simpson): ",WIC_we$WIC_sim)
+paste("Eastern Gulf Mean individual niche width WIC (simpson): ",WIC_ea$WIC_sim)
+
+paste("Western Gulf Mean individual niche width WIC (shannon): ",WIC_we$WIC_sh)
+paste("Eastern Gulf Mean individual niche width WIC (shannon): ",WIC_ea$WIC_sh)
+
+
+```
+
+### 3.2 Total Niche Width (TNW)
+
+We calculate the **Total Niche Width (TNW)** for each gulf separately and for both diversity indices.
+
+### Formula for TNW
+
+For each diversity index:
+\[
+`TNW_sim = 1 - sum(q_ij^2)` 
+`TNW_sh = -sum(q_ij * log(q_ij))`   
+\]
+
+
+
+```{r calculate TNW}
+
+
+# Step 1: Calculate the qij - the proportion of occurences in each biotic zone
+calculate_qij <- function(data) {
+   q_ij <- data %>%
+    group_by(biotic_zone) %>%
+    dplyr::summarize(count = n(), .groups = "drop") %>%
+    dplyr::mutate(qij = (count / sum(count)))
+  }
+
+qij_ea<-calculate_qij(data_r_ea)
+qij_we<-calculate_qij(data_r_we)
+
+# Step 2: Calculate TNW per gulf using Shannon and Simpson
+TNW_ea<- data.frame(
+  TNW_sim = 1 - sum(qij_ea$qij^2, na.rm = TRUE),
+  TNW_sh = -sum(qij_ea$qij * log(qij_ea$qij), na.rm = TRUE)
+)
+TNW_we<- data.frame(
+  TNW_sim = 1 - sum(qij_we$qij^2, na.rm = TRUE),
+  TNW_sh = -sum(qij_we$qij * log(qij_we$qij), na.rm = TRUE)
+)
+
+```
+
+
+# 4. Specialization Index (SI)
+
+
+### 4.1  Compute the specialization index (SI_sh and SI_sim) for each individual based in WIC and TNW
+
+For each diversity index:
+\[
+\text{SI} = \frac{\text{WIC}}{\text{TNW}}
+\]
+Where:
+- **WIC**: Within Individual Component (niche width of the individual).
+- **TNW**: Total Niche Width (combined niche width of the population).
+
+### Steps to Calculate SI
+
+1. For each individual, compute the SI for the **Shannon**, **Simpson** indices:
+   - \(\text{SI}_{sh} = \text{WIC}_{sh} / \text{TNW}_{sh}\)
+   - \(\text{SI}_{sim} = \text{WIC}_{sim} / \text{TNW}_{sim}\)
+2. Combine individual-level data for the two populations (Eastern and Western gulfs).
+3. Inspect and validate the calculated SI values.
+
+
+```{r calculate-Specialization Index}
+# Step 0: Compute SI for each gulf:
+SI_tot_we_sim <- WIC_we$WIC_sim/ TNW_we$TNW_sim
+SI_tot_ea_sim <- WIC_ea$WIC_sim/ TNW_ea$TNW_sim
+paste("Western Gulf SI (simpson): ",SI_tot_we_sim)
+paste("Eastern Gulf SI (simpson): ",SI_tot_ea_sim)
+
+SI_tot_we_sh <- WIC_we$WIC_sh/ TNW_we$TNW_sh
+SI_tot_ea_sh <- WIC_ea$WIC_sh/ TNW_ea$TNW_sh
+paste("Western Gulf SI (shannon): ",SI_tot_we_sh)
+paste("Eastern Gulf SI (shannon): ",SI_tot_ea_sh)
+
+
+# Step 1: Compute specialization index for each individual
+specialization_index_we <- wic_we %>% 
+  dplyr::mutate(SI_sh = (WIC_sh / TNW_we$TNW_sh),
+                SI_sim = (WIC_sim / TNW_we$TNW_sim))
+
+specialization_index_ea <- wic_ea %>% 
+  dplyr::mutate(SI_sh = (WIC_sh / TNW_ea$TNW_sh),
+                SI_sim = (WIC_sim / TNW_ea$TNW_sim))
+
+# Add individual information
+specialization_index_ea<- left_join(specialization_index_ea, ind_inf)
+specialization_index_we<- left_join(specialization_index_we, ind_inf)
+
+# Step 2: Add the data of both gulfs
+SI<- rbind(specialization_index_ea, specialization_index_we)
+
+# Step 3: Inspect individual specialization index
+head(SI)
+summary(specialization_index_we$SI_sim)
+paste("Eastern Gulf SI SH summary")
+print(summary(specialization_index_we$SI_sh))
+summary(specialization_index_ea$SI_sim)
+paste("Eastern Gulf SI SH summary")
+print(summary(specialization_index_ea$SI_sh))
+
+# Step 4: Calculate overall Specialisation per gulf
+paste("Western Gulf SI Simpson", WIC_we$WIC_sim/TNW_we$TNW_sim)
+paste("Western Gulf SI Shannon", WIC_we$WIC_sh/TNW_we$TNW_sh)
+
+paste("Eastern Gulf SI Simpson", WIC_ea$WIC_sim/TNW_ea$TNW_sim)
+paste("Eastern Gulf SI Shannon", WIC_ea$WIC_sh/TNW_ea$TNW_sh)
+
+SIp<-data.frame(project =c(1,2),
+           SIp= c(WIC_ea$WIC_sh/TNW_ea$TNW_sh,WIC_we$WIC_sh/TNW_we$TNW_sh ))
+
+SIp$project<- as.factor(SIp$project)
+```
+### 4.2 Compute Proportional similarity index (PS)
+
+The PS measures the mean pairwise overlap between each individual and the population:
+
+$$
+PS_i = 1 - 0.5 \sum_j |p_{ij} - q_j| = \sum_j \min(p_{ij}, q_j) 
+$$
+
+For individuals that consume resources in direct proportion to the population as a whole, PSi will equal 1. The population-wide prevalence of individual specialization (IS) is then measured by the average of individuals' PSi values.
+
+### Steps to Calculate PSi
+
+1. Combine the dataframes of qij and pij
+2. Calculate PSi
+3. Inspect and add to specialisation df SI
+
+```{r Proportional similarity index}
+head(observed_proportions_ea)
+head(qij_ea)
+
+# Step1: Combine the dataframes of qij and pij
+observed_proportions_ea <- observed_proportions_ea %>%
+  left_join(qij_ea, by = "biotic_zone")
+
+observed_proportions_we <- observed_proportions_we %>%
+  left_join(qij_we, by = "biotic_zone")
+
+#Step2:Calculate PSi
+PSi_ea <- observed_proportions_ea %>%
+  group_by(ID_project) %>%
+  dplyr::summarise(
+    PS_i = 1 - 0.5 * sum(abs(observed_proportion - qij), na.rm = TRUE)
+  )
+
+PSi_we <- observed_proportions_we %>%
+  group_by(ID_project) %>%
+  dplyr::summarise(
+    PS_i = 1 - 0.5 * sum(abs(observed_proportion - qij), na.rm = TRUE)
+  )
+
+#Step 3: Inspect and add to specialization df SI
+mean(PSi_ea$PS_i)
+mean(PSi_we$PS_i)
+
+PSi<- rbind(PSi_ea,PSi_we)
+SI<-left_join(SI,PSi )
+
+```
+
+### 4.3 Correlation of Specilisation indices
+
+Inspect the correlation between the different specialisation indices
+
+```{r Correlation of Indices}
+names(SI)
+(cor(SI[,c("SI_sh", "SI_sim", "PS_i")]))
+plot(SI[,c("SI_sh", "SI_sim", "PS_i")])
+
+```
+
+
+# 5. Visualization
+
+We use bar plots and box plots to visualize the distribution and variation of the Specialization Index (SI) across individuals and groups. 
+
+### 5.1 Distribution of SIs and PSi
+
+Histograms display the distribution of SI for each diversity index (Simpson, Shannon, and VoP) across different sexes and projects. This helps identify patterns in individual specialization within populations.
+
+```{r 6.1 visualization}
+# Plot specialization index across individuals
+ggplot(SI, aes(x = SI_sim)) +
+  geom_histogram(binwidth = 0.05, fill = "blue", color = "black",center = 0 ) +
+  theme_minimal() + facet_grid(~sex+project)+
+  labs(title = "Distribution of SI (Simpson) ",
+       x = "Specialization Index",
+       y = "Frequency")
+
+
+# plot
+SI_sum<-SI %>%
+  group_by(project) %>%
+  summarise(
+    mean_SI = mean(SI_sh, na.rm = TRUE),  # Mean of SI_sh
+    max_SI = max(SI_sh, na.rm = TRUE),    # Max of SI_sh
+    min_SI = min(SI_sh, na.rm = TRUE)     # Min of SI_sh
+  )
+
+
+
+p_A <- ggplot(SI %>% filter(project == "1"), aes(x = SI_sh)) +
+  geom_histogram(binwidth = 0.05, aes(fill = sex), color = "black", center = 0, alpha = 0.6) +
+  scale_fill_manual(values = c("#0C0786", "#F78C1F", "grey")) +
+  geom_vline(data = SIp %>% filter(project == "1"), aes(xintercept = SIp), 
+             col = "darkred", size = 1, lty = "dashed") +
+  theme_minimal() +
+  labs(title = "Eastern Gulf",
+       x = expression(italic(S)[italic(I)]),
+       y = "Frequency")
+
+p_B <- ggplot(SI %>% filter(project == "2"), aes(x = SI_sh)) +
+  geom_histogram(binwidth = 0.05, aes(fill = sex), color = "black", center = 0, alpha = 0.6) +
+  scale_fill_manual(values = c("#0C0786", "#F78C1F", "grey")) +
+  geom_vline(data = SIp %>% filter(project == "2"), aes(xintercept = SIp), 
+             col = "darkred", size = 1, lty = "dashed") +
+  theme_minimal() +
+  labs(title = "Western Gulf",
+       x = expression(italic(S)[italic(I)]),
+       y = "Frequency")
+
+p_B <- p_B + theme(legend.position = "none")
+
+png(paste0(out_dir, "SI_distribution_", TH, ".png"), 
+    width = 9/1.2, height = 6/2, units = "in", res = 600)
+plot_grid(p_B, p_A, labels = c("A", "B"), label_size = 10, rel_widths = c(1, 1.3))
+dev.off()
+
+
+ggplot(SI, aes(x =PS_i )) +
+  geom_histogram(binwidth = 0.05, fill = "blue", color = "black",center = 0 ) +
+  theme_minimal() + facet_grid(~sex+project)+
+  labs(title = "Distribution of PSI",
+       x = "Specialization Index",
+       y = "Frequency")
+
+
+```
+
+### 5.2 Distribution of Specialization comparing sponger and non-spongers
+Box plots illustrate the variation in SI for spongers versus non-spongers. Separate plots are created for each diversity index (Simpson, Shannon, and VoP) and grouped by project to explore potential behavioral differences.
+
+```{r 6.2 visualization}
+ggplot(SI,
+       aes(x = is_sponger, y = SI_sim, fill = is_sponger)) +
+  geom_boxplot() + 
+  theme_minimal() +facet_grid(~project)+
+  labs(title = "SI by Sponging (Simpson)",
+       x = "Sponger",
+       y = "Specialization Index") +
+  scale_fill_manual(values = c("#FF9999", "#9999FF"))
+
+
+ggplot(SI,
+       aes(x = is_sponger, y = SI_sh, fill = is_sponger)) +
+  geom_boxplot() + 
+  theme_minimal() +facet_grid(~project)+
+  labs(title = "SI by Sponging (Shannon)",
+       x = "Sponger",
+       y = "Specialization Index") +
+  scale_fill_manual(values = c("#FF9999", "#9999FF"))
+
+ggplot(SI,
+       aes(x = is_sponger, y = PS_i, fill = is_sponger)) +
+  geom_boxplot() + 
+  theme_minimal() +facet_grid(~project)+
+  labs(title = "PSI by Sponging ",
+       x = "Sponger",
+       y = "Specialization Index") +
+  scale_fill_manual(values = c("#FF9999", "#9999FF"))
+
+```
+
+
+# 6. Randomize to test for significance
+
+To test for significance of the individual indices we used an Nonparametric Monte Carlo technique, randomizing the data. 
+
+
+### 6.1 Randomization Process
+We shuffled the biotic zones in our data per reference year
+
+By comparing the observed population specialization indices (SI_tot) to those derived from this randomized model, we can assess whether the observed patterns are statistically significant 
+
+#### Steps:
+
+
+1. **Random Assignment**:
+   - For each iteration, biotic zones are randomly shuffled per reference year.
+
+3. **Calculate Randomized Indices**:
+   - Compute specialization indices (WIC, TNW, and SI) for the randomized datasets.
+
+4. **Compare Observed and Randomized Indices**:
+   - Compare the observed population specialization indices with the randomized distributions.
+   - Determine thresholds using the 95% confidence intervals of the randomized indices.
+
+
+
+### 6.2 Randomization Function
+
+```{r randomization function}
+# Set up parameters
+n_iterations <- 9999
+randomization_results_we <- list(
+  SI_sh = vector("list", n_iterations),
+  SI_sim = vector("list", n_iterations)
+)
+randomization_results_ea <- list(
+  SI_sh = vector("list", n_iterations),
+  SI_sim = vector("list", n_iterations)
+)
+
+
+
+randomize_and_calculate <- function(data,area_perc_gulf) {
+  # Shuffle the dataset
+  library(purrr)
+
+ 
+  random_individuals<- data%>%
+    dplyr::group_by(Ref_Year) %>%
+     mutate(biotic_zone = sample(biotic_zone,  replace = FALSE))
+    
+  
+  # We don't need to adjust the proportions with the available area, as they are randomly distributed according to the 
+  # area percentage
+  obs_prop_rand <- random_individuals %>%
+    group_by(ID_project, biotic_zone) %>%
+    dplyr::summarize(count = n(), .groups = "drop") %>%
+    complete(ID_project, biotic_zone = all_biotic_zones, fill = list(count = 0)) %>%
+    group_by(ID_project) %>%
+    dplyr::mutate(observed_proportion = (count / sum(count)) )
+  
+  # Calculate WIC
+  wic_rand<-calculate_wic(obs_prop_rand) 
+  qij_rand<-calculate_qij(random_individuals)
+  
+  #Calculate TNW
+  tnw_rand<- data.frame(
+    TNW_sim = 1 - sum(qij_rand$qij^2, na.rm = TRUE),
+    TNW_sh = -sum(qij_rand$qij * log(qij_rand$qij), na.rm = TRUE))
+  
+  pi_dot_rand<- calculate_pi_dot(random_individuals)
+  
+  # Callcualte overall WICs per gulf
+  wic_rand<-suppressMessages(left_join(wic_rand,pi_dot_rand))
+
+  WIC_rand<- data.frame(
+    WIC_sim = sum(wic_rand$WIC_sim* wic_rand$pi_dot),
+    WIC_sh = sum(wic_rand$WIC_sh* wic_rand$pi_dot)
+    )
+  
+    # Calculate specialization index
+  specialization_index<- WIC_rand %>% 
+  dplyr::mutate(SI_sh = (WIC_sh / tnw_rand$TNW_sh),
+                SI_sim = (WIC_sim / tnw_rand$TNW_sim))
+
+
+   # Return a list of specialization indices
+  return(list(
+    SI_sh = specialization_index$SI_sh,
+    SI_sim = specialization_index$SI_sim
+  ))
+}
+```
+
+### 6.4 Randomization Execution
+
+```{r randomization, eval = !use_saved_workspace}
+# not run when use_saved_workspace = TRUE; the randomized_indices_* vectors then come from the saved workspace
+# Run the randomization process
+set.seed(123)
+for (i in 1:n_iterations) {
+  result  <- randomize_and_calculate(data_r_we, comb_weights_we)
+  randomization_results_we$SI_sh[[i]] <- result$SI_sh
+  randomization_results_we$SI_sim[[i]] <- result$SI_sim
+}
+
+set.seed(123)
+for (i in 1:n_iterations) {
+  result <- randomize_and_calculate(data_r_ea, comb_weights_ea)
+  randomization_results_ea$SI_sh[[i]] <- result$SI_sh
+  randomization_results_ea$SI_sim[[i]] <- result$SI_sim
+}
+
+
+# Combine results into a single vector
+randomized_indices_we_Si_sh <- unlist(randomization_results_we$SI_sh)
+randomized_indices_we_Si_sim <- unlist(randomization_results_we$SI_sim)
+
+
+randomized_indices_ea_Si_sh <- unlist(randomization_results_ea$SI_sh)
+randomized_indices_ea_Si_sim <- unlist(randomization_results_ea$SI_sim)
+
+
+
+```
+
+### 6.5 Compare Observed and Randomized Indices
+
+```{r compare observed to random }
+
+
+# Calculate 95% confidence intervals
+conf_intervals_we_sh <- quantile(randomized_indices_we_Si_sh, probs = c(0.025, 0.975))
+conf_intervals_we_sim <- quantile(randomized_indices_we_Si_sim, probs = c(0.025, 0.975))
+
+conf_intervals_ea_sh <- quantile(randomized_indices_ea_Si_sh, probs = c(0.025, 0.975))
+conf_intervals_ea_sim <- quantile(randomized_indices_ea_Si_sim, probs = c(0.025, 0.975))
+
+
+# Compare observed indices with randomized distribution
+# Simpson
+ggplot() +
+  geom_density(aes(x = randomized_indices_we_Si_sim), fill = "grey", alpha = 0.8) +
+  geom_vline(aes(xintercept = conf_intervals_we_sim[1]), color = "darkred", linetype = "dashed") +
+  geom_vline(aes(xintercept = conf_intervals_we_sim[2]), color = "darkred", linetype = "dashed") +
+  geom_vline(aes(xintercept = mean(randomized_indices_we_Si_sim)), color = "darkred") +
+  geom_vline(aes(xintercept = SI_tot_we_sim), color = "orange")+
+  theme_minimal() + 
+  labs(title = "West:Randomized Specialization Index (Sim) Distribution",
+       x = "Specialization Index",
+       y = "Frequency")
+
+ggplot() +
+  geom_density(aes(x = randomized_indices_ea_Si_sim), fill = "grey", alpha = 0.8) +
+  geom_vline(aes(xintercept = conf_intervals_ea_sim[1]), color = "darkred", linetype = "dashed") +
+  geom_vline(aes(xintercept = conf_intervals_ea_sim[2]), color = "darkred", linetype = "dashed") +
+  geom_vline(aes(xintercept = mean(randomized_indices_ea_Si_sim)), color = "darkred") +
+  geom_vline(aes(xintercept = SI_tot_ea_sim), color = "orange")+
+  theme_minimal() +
+  labs(title = "East:Randomized Specialization Index (Sim) Distribution",
+       x = expression(italic(S)[italic(P)]),
+       y = "Frequency" )
+
+# Shanon
+library(cowplot)
+
+# Shared x-limits: span both randomized distributions AND the observed/CI vlines
+xrange <- range(
+  randomized_indices_we_Si_sh, randomized_indices_ea_Si_sh,
+  conf_intervals_we_sh, conf_intervals_ea_sh,
+  SI_tot_we_sh, SI_tot_ea_sh
+)
+
+# Western
+d_we <- density(randomized_indices_we_Si_sh)
+df_we <- data.frame(x = d_we$x, y = d_we$y)
+df_we <- df_we[df_we$y > max(df_we$y) * 0.001, ]   # drop the flat near-zero tails
+
+p_we <- ggplot(df_we, aes(x, y)) +
+  geom_area(fill = "grey", alpha = 0.8) +
+  geom_line(color = "black") +
+  geom_vline(xintercept = conf_intervals_we_sh, color = "darkred", linetype = "dashed") +
+  geom_vline(xintercept = mean(randomized_indices_we_Si_sh), color = "darkred") +
+  geom_vline(xintercept = SI_tot_we_sh, color = "orange") +
+  coord_cartesian(xlim = xrange) +
+  theme_minimal() +
+  labs(title = "Western Gulf", x = expression(italic(S)[italic(P)]), y = "Frequency")
+
+# Eastern
+d_ea <- density(randomized_indices_ea_Si_sh)
+df_ea <- data.frame(x = d_ea$x, y = d_ea$y)
+df_ea <- df_ea[df_ea$y > max(df_ea$y) * 0.001, ]
+
+p_ea <- ggplot(df_ea, aes(x, y)) +
+  geom_area(fill = "grey", alpha = 0.8) +
+  geom_line(color = "black") +
+  geom_vline(xintercept = conf_intervals_ea_sh, color = "darkred", linetype = "dashed") +
+  geom_vline(xintercept = mean(randomized_indices_ea_Si_sh), color = "darkred") +
+  geom_vline(xintercept = SI_tot_ea_sh, color = "orange") +
+  coord_cartesian(xlim = xrange) +
+  theme_minimal() +
+  labs(title = "Eastern Gulf", x = expression(italic(S)[italic(P)]), y = "Frequency")
+
+
+
+# Combine: Western on top (A), Eastern below (B)
+combined <- plot_grid(p_we, p_ea,
+                      labels = c("A", "B"),
+                      ncol = 1,
+                      align = "v")
+
+# SI Fig. S4 (two stacked panels)
+png(paste0(out_dir, "SI_permutation_combined_", TH, ".png"),
+    width = 9/1.2, height = 6, units = "in", res = 600)
+print(combined)
+dev.off()
+
+# calculate p-values
+paste("p-value SI Shannon West: ",length(which(randomized_indices_we_Si_sh <SI_tot_we_sh))/n_iterations)
+paste("p-value SI Shannon East: ",length(which(randomized_indices_ea_Si_sh <SI_tot_ea_sh))/n_iterations)
+
+paste("p-value SI Simpson West: ",length(which(randomized_indices_we_Si_sim <SI_tot_we_sim))/n_iterations)
+paste("p-value SI Simpson East: ",length(which(randomized_indices_ea_Si_sim <SI_tot_ea_sim))/n_iterations)
+```
+
+# 7. Assign predominant foraging zone to individual
+
+Using the significance thresholds derived from the randomization process, we assign its preferred foraging zone to each individual. If the zone was not significant the animal will not be assigned to a zone (**none**)
+
+
+---
+
+#### Steps:
+1. **Determine Thresholds**:
+   - Calculate the threshold for each diversity index (Simpson, Shannon, and VoP) using the 95% confidence interval of the randomized indices.
+
+
+2. **Classify Individuals**:
+   - Assign individuals to the zones based on significance threshold.
+   - Assign individuals to either **Specialist** or **Generalist* based on change point analysis
+
+
+3. **Visualization**:
+   - Create bar plots showing the count of specialists and generalists for each diversity index, grouped by sex and project.
+   - Generate a heatmap to visualize the foraging proportions of specialists and generalists.
+
+---
+
+
+### 7.1 Assign sig. predominant foraging zone
+
+```{r Classification sig/nonsig}
+
+SI_we <- filter(SI, project == 2)
+SI_ea <- filter(SI, project == 1)
+              
+th_we_sim<-conf_intervals_we_sim[[1]]
+th_we_sh<- conf_intervals_we_sh[[1]]
+
+
+th_ea_sim<-conf_intervals_ea_sim[[1]]
+th_ea_sh<- conf_intervals_ea_sh[[1]]
+
+SI_we <- SI_we %>%
+  dplyr::mutate(Class_sim = ifelse(SI_sim <= th_we_sim, predominant_biotic_zone, "none"),
+                Class_sh = ifelse(SI_sh <= th_we_sh, predominant_biotic_zone, "none")
+               )
+
+
+SI_we[which(SI_we$SI_sim>= conf_intervals_we_sim[[2]]),]
+SI_we[which(SI_we$SI_sh>= conf_intervals_we_sh[[2]]),]
+
+
+SI_ea <- SI_ea %>%
+  dplyr::mutate(Class_sim = ifelse(SI_sim <= th_ea_sim, predominant_biotic_zone, "none"),
+                Class_sh = ifelse(SI_sh <= th_ea_sh, predominant_biotic_zone, "none")
+               )
+
+
+SI_ea[which(SI_ea$SI_sim>= conf_intervals_ea_sim[[2]]),]
+SI_ea[which(SI_ea$SI_sh>= conf_intervals_ea_sh[[2]]),]
+
+
+SI<- rbind(SI_ea,SI_we)
+
+table(SI$project,SI$predominant_biotic_zone)
+SI[is.na(SI$predominant_biotic_zone),]
+
+# ---- 1. % of individuals specialising on each prey field, per project ----
+ 
+spec_tab <- table(SI$project, SI$predominant_biotic_zone)
+spec_pct <- prop.table(spec_tab, margin = 1) * 100   # row-wise %
+ 
+# Show as a tidy data frame
+spec_long <- as.data.frame(spec_tab) %>%
+  dplyr::rename(project = Var1, prey_field = Var2, n = Freq) %>%
+  dplyr::group_by(project) %>%
+  dplyr::mutate(
+    n_total = sum(n),
+    pct_individuals = 100 * n / n_total
+  ) %>%
+  ungroup()
+ 
+# ---- 2. Mean % area coverage across reference years, per prey field ----
+ 
+area_ea_mean <- area_perc_ea %>%
+  dplyr::group_by(Cluster) %>%
+  dplyr::summarise(mean_area_pct = mean(Percentage), .groups = "drop") %>%
+  dplyr::mutate(project = 1) %>%
+  dplyr::rename(prey_field = Cluster)
+ 
+area_we_mean <- area_perc_we %>%
+  dplyr::group_by(Cluster) %>%
+  dplyr::summarise(mean_area_pct = mean(Percentage), .groups = "drop") %>%
+  dplyr::mutate(project = 2) %>%
+  dplyr::rename(prey_field = Cluster)
+ 
+# Prey field 4 is absent from area_perc_we for 2002 — that year contributes 0% area.
+# To handle this properly, complete the grid with 0% for missing year-cluster
+# combinations BEFORE averaging:
+ 
+complete_area <- function(area_df, all_clusters = 1:5, all_years = c(2002, 2010, 2014, 2016, 2021)) {
+  area_df %>%
+    complete(Year = all_years, Cluster = all_clusters, fill = list(Percentage = 0)) %>%
+    dplyr::group_by(Cluster) %>%
+    dplyr::summarise(mean_area_pct = mean(Percentage), .groups = "drop") %>%
+    dplyr::rename(prey_field = Cluster)
+}
+ 
+area_ea_mean <- complete_area(area_perc_ea) %>% mutate(project = 1)
+area_we_mean <- complete_area(area_perc_we) %>% mutate(project = 2)
+ 
+area_mean <- bind_rows(area_ea_mean, area_we_mean)
+ 
+# ---- 3. Join and report ----
+ 
+# Ensure prey_field columns are comparable types
+spec_long$prey_field <- as.integer(as.character(spec_long$prey_field))
+area_mean$prey_field <- as.integer(as.character(area_mean$prey_field))
+area_mean$project<- as.factor(area_mean$project) 
+
+result <- spec_long %>%
+  left_join(area_mean, by = c("project", "prey_field")) %>%
+  dplyr::mutate(
+    prey_field_label = factor(prey_field, levels = 1:5, labels = c("A","B","C","D","E")),
+    spec_per_area_ratio = pct_individuals / mean_area_pct,
+    project_label = factor(project, levels = c(1,2), labels = c("Eastern gulf", "Western gulf"))
+  ) %>%
+  dplyr::select(project_label, prey_field_label, n, n_total,
+         pct_individuals, mean_area_pct, spec_per_area_ratio)
+ 
+print(result, n = 20)
+ 
+# ---- 4. Pull out the prey field D numbers specifically ----
+ 
+cat("\n--- Prey field D summary ---\n")
+result %>%
+  filter(prey_field_label == "D") %>%
+  print()
+
+# ---- 5. SI-ready tables: one per study site ----
+ 
+make_site_table <- function(result_df, site_label) {
+  result_df %>%
+    dplyr::filter(project_label == site_label) %>%
+    dplyr::transmute(
+      `Prey field`              = prey_field_label,
+      `% individuals (n / total)` = sprintf("%.1f (%d/%d)", pct_individuals, n, n_total),
+      `Mean % area`             = sprintf("%.1f", mean_area_pct)
+    )
+}
+ 
+si_table_ea <- make_site_table(result, "Eastern gulf")
+si_table_we <- make_site_table(result, "Western gulf")
+ 
+cat("\n--- Eastern gulf ---\n")
+print(si_table_ea)
+ 
+cat("\n--- Western gulf ---\n")
+print(si_table_we)
+
+```
+
+### 7.1 Classify into specialist vs. generalist
+
+This classification is exploratory and is not used in the further analyses.
+
+```{r Classification spec/gen}
+library(changepoint.np)
+# Order the values of SI$SI_sim
+
+# Order the data by SI
+ordered_sim_ea <- SI_ea[order(SI_ea$SI_sim), ]
+ordered_sim_we <- SI_we[order(SI_we$SI_sim), ]
+ordered_sh_ea <- SI_ea[order(SI_ea$SI_sh), ]
+ordered_sh_we <- SI_we[order(SI_we$SI_sh), ]
+
+
+
+# Detect change points using the nonparametric approach
+Sim_ea_cpt <- cpt.np(ordered_sim_ea$SI_sim, method = "PELT")
+Sim_we_cpt <- cpt.np(ordered_sim_we$SI_sim, method = "PELT")
+Sh_ea_cpt <- cpt.np(ordered_sh_ea$SI_sh, method = "PELT")
+Sh_we_cpt <- cpt.np(ordered_sh_we$SI_sh, method = "PELT")
+
+
+# Summary of change points
+summary(Sim_ea_cpt)
+ordered_sim_ea[c(Sim_ea_cpt@cpts),c("SI_sh", "Class_sh")]$SI_sim
+summary(Sim_we_cpt)
+ordered_sim_we[c(Sim_we_cpt@cpts),c("SI_sh", "Class_sh")]$SI_sim
+
+summary(Sh_ea_cpt)
+ordered_sh_ea[c(Sh_ea_cpt@cpts),c("SI_sim", "Class_sim")]
+summary(Sh_we_cpt)
+ordered_sh_we[c(Sh_we_cpt@cpts),c("SI_sim", "Class_sim")]$Sh_sim
+
+# Visualize
+plot(Sim_ea_cpt, main = "Nonparametric Change Point Analysis\n Eastern Gulf: Simpson")
+plot(Sim_we_cpt, main = "Nonparametric Change Point Analysis\n Western Gulf: Simpson")
+
+plot(Sh_ea_cpt, main = "Nonparametric Change Point Analysis\n Eastern Gulf: Shannon")
+plot(Sh_we_cpt, main = "Nonparametric Change Point Analysis\n Western Gulf: Shannon")
+
+```
+### 7.3 Bar Plots of Specialists and Generalists
+
+```{r Bar Plots of Specialists and Generalists}
+# number and percentage of individuals per predominant prey field, sex and gulf
+SI_counts_sim <- SI %>%
+  group_by(predominant_biotic_zone, sex, project) %>%
+  dplyr::summarise(Count = n(), .groups = "drop") %>%
+  dplyr::mutate(Class_sim = predominant_biotic_zone)
+SI_counts_sh_perc <- SI_counts_sim %>%
+  group_by(project, sex) %>%
+  dplyr::mutate(Percent = Count / sum(Count) * 100) %>%
+  ungroup()
+
+ggplot(SI_counts_sim, aes(x = sex, y = Count, fill = Class_sim)) +
+  geom_bar(stat = "identity", color = "black") +
+  theme_minimal() + facet_grid(~project,labeller = labeller(project = c("1" = "Eastern Gulf", "2" = "Western Gulf")))+
+  labs(title = "Number of Specialists and Generalists (Simpson)",
+       x = "Classification",
+       y = "Count") +
+  scale_fill_manual(values = c(ClusterPalette_ge(5),"grey" ), labels = labels,drop = F)
+
+
+
+# Plot with percentages instead of counts
+perc_bar <-ggplot(SI_counts_sh_perc, aes(x = sex, y = Percent, fill = predominant_biotic_zone)) +
+  geom_bar(stat = "identity", color = "black") +
+  theme_minimal() +
+  facet_grid(~project, labeller = labeller(project = c("1" = "Eastern Gulf", "2" = "Western Gulf"))) +
+  labs(
+       x = "Prey Field",
+       y = "Percentage") +
+  scale_fill_manual(values = c(ClusterPalette_ge(5), "grey"), labels = labels, drop = FALSE, name = "Prey Field") +
+  scale_y_continuous(labels = scales::percent_format(scale = 1)) # Formats y-axis as percentages
+
+png(paste0(out_dir, "Niche_Ass_Perc_", TH, ".png"), width = 9/1.2, height = 6/2, units = "in", res = 600)
+print(perc_bar)
+dev.off()
+
+```
+
+
+### 7.4 Heatmap of Foraging Proportions
+
+```{r Heatmap of Foraging Proportions}
+# Define the function
+generate_heatmap <- function(sorting_data, SI, class_column = "Class_sh", title_suffix ) {
+  # Dynamically filter specialists based on the selected class_column
+  specialists <- SI[SI[[class_column]] != "none", ]$ID_project
+  
+  # Add the class column based on the specialists
+  sorting_data <- sorting_data %>%
+    mutate(class = ifelse(ID_project_sorted %in% specialists, "Sig.", "Non sig."))
+  
+  # Generate the heatmap
+  heatmap <- ggplot(sorting_data, aes(x = biotic_zone, y = ID_project_sorted, fill = observed_proportion)) +
+    geom_tile(color = "white") +
+    facet_wrap(~ sex + class, scales = "free_y", nrow = 1) +
+    scale_fill_gradient(low = "white", high = "blue", name = "Obs. Proportion") +
+    labs(
+      title = paste("Foraging Proportions per Prey Field by", title_suffix),
+      x = "Prey Field",
+      y = "ID"
+    ) +
+    theme_minimal() +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1),
+      axis.text.y = ggtext::element_markdown(),  # Enable markdown interpretation for y-axis labels
+      strip.text = element_text(face = "bold")
+    )
+  
+  # Return the heatmap object
+  return(heatmap)
+}
+generate_heatmap(sorting_data, SI, class_column = "Class_sim", "Simpson")
+generate_heatmap(sorting_data, SI, class_column = "Class_sh", "Shannon")
+
+# Heatmap sorted by SI_sh (SI Fig. S5)
+names(observed_proportions)
+
+sorting_data_SI <- left_join(observed_proportions, SI[, c("ID_project","SI_sh" )])
+
+sorting_data_SI <-sorting_data_SI %>%
+  arrange(predominant_biotic_zone, SI_sh) %>%  # Sort first by zone, then by SI_sh
+  mutate(ID_project = factor(ID_project, levels = unique(ID_project))) 
+
+sorting_data_SI$project <- factor(sorting_data_SI$project, levels = c("2", "1"))
+
+perc_Ind_plot <- ggplot(sorting_data_SI, aes(y = biotic_zone, x = ID_project, fill = observed_proportion)) +
+  geom_tile(color = "black", linewidth = 0.05) + 
+  scale_fill_gradient(low = "white", high = "blue", name = "Proportion") +
+  facet_wrap(~project, 
+             labeller = labeller(project = c("1" = "Eastern Gulf", "2" = "Western Gulf")), 
+             scales = "free_x", 
+             nrow = 2) +
+  labs(
+    #title = "Foraging Proportions per Prey Field",
+    y = "Prey Field",
+    x = "ID"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_blank(),
+    text = element_text(size = 12)
+  )
+
+png(paste0(out_dir, "perc_Ind_plot_",TH,".png"), width = 15/2, height = 8/2, units = "in", res = 600)
+print(perc_Ind_plot)  # Explicitly print the ggplot object
+dev.off()
+
+
+
+# Map plots
+ggplot(data = SI)+
+  geom_tile(data = bat_df, aes(x = x, y = y, fill = Bat_AUS_reproj_500), alpha = 0.2) +
+  scale_fill_gradientn(colors =custom_vik_colors(100), name = "Depth", limits= c(-22,0))+
+  geom_point(data = SI, aes(x = cent_lon, y = cent_lat, shape = sex,col = Class_sim),  size = 1, stroke = 2, alpha = 0.5)+ 
+  scale_colour_manual(values = c(ClusterPalette_ge(5), "grey"), name ="SI Simpson",  drop = FALSE)+
+  geom_sf(data = st_as_sf(AUS_crop), fill = "white", col = "black") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),
+        legend.text = element_text(size = 7),
+        legend.title = element_text(size = 7))+
+  ggtitle("SI Simpson")+ theme_bw()+
+  theme(axis.title.x = element_blank(), axis.title.y = element_blank())
+
+ggplot(data = SI)+
+  geom_tile(data = bat_df, aes(x = x, y = y, fill = Bat_AUS_reproj_500), alpha = 0.2) +
+  scale_fill_gradientn(colors =custom_vik_colors(100), name = "Depth", limits= c(-22,0))+
+  geom_point(data = SI, aes(x = cent_lon, y = cent_lat, shape = sex,col = Class_sh),  size = 1, stroke = 2, alpha = 0.5)+ 
+  scale_colour_manual(values = c(ClusterPalette_ge(5), "grey"), name ="Prey Field",  drop = FALSE)+
+  geom_sf(data = st_as_sf(AUS_crop), fill = "white", col = "black") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),
+        legend.text = element_text(size = 7),
+        legend.title = element_text(size = 7))+
+  ggtitle("SI Shannon")+ theme_bw()+
+  theme(axis.title.x = element_blank(), axis.title.y = element_blank())
+
+
+```
+# 8. Export the classifications
+
+We use the Shannon index, as proposed by Bolnick et al. The specialisation indices are calculated over all years.
+
+```{r Exporting Data}
+
+# add the data back to the original input data
+
+names(SI)
+SI_r<- dplyr::select(SI, c(ID_project,predominant_biotic_zone,cent_lon, cent_lat,SI_sh,SI_sim,PS_i, Class_sim,Class_sh ))
+
+data_SI<-left_join(data,SI_r)
+data_r_SI<- left_join(data_r, SI_r)
+
+write.csv(data_SI, paste0(out_dir, "compiled_dataTH",TH,"_obs_min10_98_allgrp_newPerm.csv"))
+write.csv(data_r_SI, paste0(out_dir, "compiled_data_Foraging_TH",TH,"_obs_min10_98_allgrp_newPerm.csv"))
+```
+
+
+# 9. Stability of foraging specialisation over years
+
+To analyze the stability of foraging specialization across years, we repeat the previous processes but aggregate data by reference year.  
+
+#### Adjusted Data Filtering:
+For this analysis, we apply less strict filtering criteria compared to the complete dataset:
+1. **Allow Multiple Sightings Per Day**:
+   - Multiple sightings are included unless they occur within the same hour (to avoid resight bias).
+
+---
+
+### 9.1. Reload the data
+
+
+We include data from all years and reapply the filtering criteria.
+
+```{r Refilterdata for stability over time}
+
+# Only foraging sightings
+data_lon <- filter(data, activityPrimaryText == "Forage")
+
+# Only adult individuals
+data_lon <- filter(data_lon, is_calf == "no")
+
+# Only non-mixed groups
+# data_lon <- filter(data_lon, grp_comp != "mixed" & grp_comp != "unknown")
+# data_lon <- filter(data_lon, sex != "mixed")
+
+# only include known animals
+data_lon <- data_lon %>%
+  filter(!grepl("^\\d", id_individual))
+
+# only include sigthings with known biotic zone
+data_lon <- data_lon[!is.na(data_lon$biotic_zone),]
+
+# # exclude spongers
+# data_r<- filter(data_r, is_sponger != "yes")
+
+
+# only include animals with at least 10 sightings
+# counted as one foraging survey per day, i.e. the same 500 individuals as for S_I (section 1);
+# multiple surveys per day are still used below to assign the predominant prey field per period
+sightings_per_individual_lon <- data_lon %>%
+  group_by(ID_project) %>%
+  dplyr::summarize(sightings = n_distinct(Date),
+            project = unique(project),
+            sex = unique(sex),.groups = "drop")
+
+ggplot(sightings_per_individual_lon, aes(x = sightings)) +
+  geom_histogram(binwidth = 1, fill = "blue", color = "black") +
+  theme_minimal() + facet_grid(~project)+
+  geom_vline(xintercept = 10, col = "red")+
+  labs(title = "Distribution of Sightings per Individual",
+       x = "Number of Sightings",
+       y = "Frequency")
+
+include_lon<- filter(sightings_per_individual_lon, sightings >=10)
+data_lon<- filter(data_lon, ID_project %in% include_lon$ID_project)
+table(data_lon$project,data_lon$sex) 
+
+
+# Create a df with individual information
+ind_inf_lon<- data_lon%>%
+  group_by(ID_project)%>%
+  dplyr::summarize(sex = unique(sex),
+                   is_sponger = unique(is_sponger),
+                   project = unique(project))
+
+
+head(ind_inf_lon)
+table(ind_inf_lon$project,ind_inf_lon$sex) 
+
+```
+
+### 9.2. Recalculate Inidces per Ref Year
+
+To assess the stability of foraging specialization over time, we calculate the indices (WIC, BIC, TNW, and SI) for each reference year. This process involves aggregating data by reference year and ensuring sufficient data points per individual to maintain reliability.
+
+---
+
+### Steps to Recalculate Indices:
+
+**1. Calculate Observed Proportions by Reference Year**
+- Compute the proportion of sightings for each biotic zone used by individuals, grouped by year.
+- Exclude individuals with fewer than **5** sightings in a year to ensure reliable estimates.
+
+**2. Calculate Niche Components**
+- **WIC (Within Individual Component)**: Compute for each individual per ref. year.
+- **TNW (Total Niche Width)**: Combine WIC and BIC to calculate TNW for each ref. year.
+
+**3. Compute Specialization Index (SI) and PSi**
+- Use recalculated WIC and TNW values to compute SI for each individual within each ref. year.
+- Compute psi per ref year
+
+**4. Assign predominant zone**
+- Assign predominant zones to individuals
+
+---
+
+```{r Recalculate Inidces per Ref Year}
+library(purrr)
+# Step1: Calculate Observed Proportions by Reference Year
+observed_proportions_yearly <- data_lon %>%
+  group_by(Ref_Year) %>%
+  group_split() %>%
+  map_dfr(function(group_data) {
+    # Calculate observed proportions for each group
+    result <- calculate_obs_proportions(group_data, all_biotic_zones)
+    
+    # Add the Ref_Year as a new column for each result
+    result <- result %>%
+      mutate(Ref_Year = unique(group_data$Ref_Year))
+    
+    return(result)
+  })
+
+# Get rid of values calulated with less than 5 observations
+yearly_count<-observed_proportions_yearly %>%  
+  group_by(ID_project, Ref_Year)%>% 
+  dplyr::summarize(yearly_count = sum(count))
+observed_proportions_yearly<-left_join(observed_proportions_yearly,yearly_count )
+observed_proportions_yearly<- filter(observed_proportions_yearly,yearly_count>=5)
+# join on ID_project only: joining without `by` would also match on predominant_biotic_zone
+# and drop every individual-period whose yearly predominant zone differs from the overall one
+observed_proportions_yearly<-left_join(observed_proportions_yearly, ind_inf_lon, by = "ID_project")
+stopifnot(!any(is.na(observed_proportions_yearly$project)))
+observed_proportions_yearly_ea<- filter(observed_proportions_yearly, project ==1)
+observed_proportions_yearly_we<- filter(observed_proportions_yearly, project ==2)
+
+table(observed_proportions_yearly_we$Ref_Year)
+table(observed_proportions_yearly_ea$Ref_Year)
+table(data_lon$Ref_Year, data_lon$project)
+table(data_r$Ref_Year, data_r$project)
+table(data$Ref_Year, data$project)
+table(data$project, data$year)
+
+# Step2: Calculate Niche Components
+# Calculate yearly WIC
+wic_yearly_we <- observed_proportions_yearly_we %>%
+  group_by(Ref_Year) %>%
+  group_split() %>%
+  map_dfr(function(group_data) {
+    # Calculate observed proportions for each group
+    result <- calculate_wic(group_data)
+    
+    # Add the Ref_Year as a new column for each result
+    result <- result %>%
+      mutate(Ref_Year = unique(group_data$Ref_Year))
+    
+    return(result)
+  })
+
+wic_yearly_ea <- observed_proportions_yearly_ea %>%
+  group_by(Ref_Year) %>%
+  group_split() %>%
+  map_dfr(function(group_data) {
+    # Calculate observed proportions for each group
+    result <- calculate_wic(group_data)
+    
+    # Add the Ref_Year as a new column for each result
+    result <- result %>%
+      mutate(Ref_Year = unique(group_data$Ref_Year))
+    
+    return(result)
+  })
+
+# Calculate yearly TNW
+calculate_qij_yearly <- function(data) {
+   q_ij <- data %>%
+    group_by(biotic_zone, Ref_Year) %>%
+    dplyr::summarize(count = n(), .groups = "drop") %>%
+    group_by(Ref_Year)%>%
+    dplyr::mutate(qij = (count / sum(count)))
+  }
+
+# data_lon: the same data as the yearly pij
+qij_ea_yearly<-calculate_qij_yearly(filter(data_lon, project == 1))
+qij_we_yearly<-calculate_qij_yearly(filter(data_lon, project == 2))
+
+# TNW per Ref_Year from the grouped column `qij`
+TNW_ea_yearly<- qij_ea_yearly%>%
+    group_by(Ref_Year)%>%
+dplyr::summarise(
+  TNW_sim = 1 - sum(qij^2, na.rm = TRUE),
+  TNW_sh = -sum(qij * log(qij), na.rm = TRUE),.groups = "drop")
+
+TNW_we_yearly<- qij_we_yearly%>%
+    group_by(Ref_Year)%>%
+dplyr::summarise(
+  TNW_sim = 1 - sum(qij^2, na.rm = TRUE),
+  TNW_sh = -sum(qij * log(qij), na.rm = TRUE),.groups = "drop")
+TNW_ea_yearly
+TNW_we_yearly
+
+# Step3: Compute Specialization Index (SI) and PSi
+
+# Compute Specialization Index (SI)
+# divide by the TNW of the matching Ref_Year
+specialization_index_we_yearly <- wic_yearly_we %>%
+  left_join(TNW_we_yearly, by = "Ref_Year") %>%
+  dplyr::mutate(SI_sh = WIC_sh / TNW_sh,
+                SI_sim = WIC_sim / TNW_sim) %>%
+  dplyr::select(-TNW_sh, -TNW_sim)
+
+specialization_index_ea_yearly <- wic_yearly_ea %>%
+  left_join(TNW_ea_yearly, by = "Ref_Year") %>%
+  dplyr::mutate(SI_sh = WIC_sh / TNW_sh,
+                SI_sim = WIC_sim / TNW_sim) %>%
+  dplyr::select(-TNW_sh, -TNW_sim)
+
+# Add the data back together
+SI_yearly<- rbind(specialization_index_ea_yearly, specialization_index_we_yearly)
+
+# Compute PSi
+
+observed_proportions_yearly_ea <-  observed_proportions_yearly_ea %>%
+  left_join(qij_ea_yearly %>% dplyr::select(biotic_zone, Ref_Year, qij), 
+            by = c("biotic_zone", "Ref_Year"))
+
+observed_proportions_yearly_we <- observed_proportions_yearly_we %>%
+  left_join(qij_we_yearly %>% dplyr::select(biotic_zone, Ref_Year, qij), 
+            by = c("biotic_zone", "Ref_Year"))
+
+#Step2:Calculate PSi
+PSi_ea_yearly <- observed_proportions_yearly_ea %>%
+  group_by(ID_project, Ref_Year) %>%
+  dplyr::summarise(
+    PS_i = 1 - 0.5 * sum(abs(observed_proportion - qij), na.rm = TRUE)
+  )
+
+PSi_we_yearly <- observed_proportions_yearly_we %>%
+  group_by(ID_project, Ref_Year) %>%
+  dplyr::summarise(
+    PS_i = 1 - 0.5 * sum(abs(observed_proportion - qij), na.rm = TRUE)
+  )
+
+
+PSi_yearly<- rbind(PSi_ea_yearly,PSi_we_yearly)
+SI_yearly<-left_join(SI_yearly,PSi_yearly )
+
+
+#add info of predominant zone per year and of individual back
+SI_yearly<- left_join(SI_yearly, distinct(observed_proportions_yearly[,c("ID_project", "Ref_Year","predominant_biotic_zone")]))
+# ind_inf_lon (ind_inf misses animals that only pass the 10-sighting filter in data_lon)
+SI_yearly<- left_join(SI_yearly, ind_inf_lon, by = "ID_project")
+
+SI_yearly_we<- filter(SI_yearly, project ==2)
+SI_yearly_ea<- filter(SI_yearly, project ==1)
+
+#classify using index and defined threshold
+
+
+
+SI_yearly_we <- SI_yearly_we %>%
+  dplyr::mutate(Class_sim = ifelse(SI_sim <= th_we_sim, predominant_biotic_zone, "none"),
+                Class_sh = ifelse(SI_sh <= th_we_sh, predominant_biotic_zone, "none")
+               )
+
+SI_yearly_ea <- SI_yearly_ea %>%
+  dplyr::mutate(Class_sim = ifelse(SI_sim <= th_ea_sim, predominant_biotic_zone, "none"),
+                Class_sh = ifelse(SI_sh <= th_ea_sh, predominant_biotic_zone, "none")
+               )
+
+SI_yearly<- rbind(SI_yearly_ea,SI_yearly_we)
+
+
+```
+
+#### 9.3 Visualize
+
+To examine the stability of specialization classifications over time, we visualize the **Class_sim** of individuals across reference years. A heatmap is used to represent individual classifications by year, allowing us to assess temporal consistency in specialization patterns.
+
+---
+
+#### Heatmap Description:
+- **X-Axis**: Reference years (\(2002, 2010, 2014, 2016, 2021\)).
+- **Y-Axis**: Individual IDs (\(ID_{project}\)).
+- **Colors**: Indicates classification:
+  - Prey field numbers (\(1, 2, 3, 4, 5\)) for specialists.
+  - "Generalist" for generalists.
+- **Facets**: Data is grouped by sex and project, highlighting variations across these factors.
+
+
+```{r Visualize Inidces per Ref Year}
+# only show individuals with more than one measure over the years
+SI_yearly_r<-SI_yearly %>%
+  group_by(ID_project) %>%
+  dplyr::filter(n() > 1)
+
+SI_yearly_r %>%
+  distinct(ID_project, project, sex) %>%
+  group_by(project, sex) %>%
+  dplyr::summarise(n = n(), .groups = "drop") %>%
+  print() %>%
+  invisible() -> result
+
+cat("Numbers reported in the Results:\n")
+print(result)
+
+# Create the plot
+SI_yearly_r$Class_sim<- factor(SI_yearly_r$Class_sim, levels = c(1,2,3,4,5,"none"))
+SI_yearly_r$Class_sh<- factor(SI_yearly_r$Class_sh, levels = c(1,2,3,4,5,"none"))
+SI_yearly_r$Ref_Year<- factor(SI_yearly_r$Ref_Year, levels =c(2002,2010, 2014, 2016, 2021))
+SI_yearly_r$ID_project<- factor(SI_yearly_r$ID_project, levels = unique(SI_yearly_r$ID_project[order(SI_yearly_r$predominant_biotic_zone)]))
+SI_yearly_r$predominant_biotic_zone<- factor(SI_yearly_r$predominant_biotic_zone, levels = c(1,2,3,4,5))
+
+SI_yearly_r$project <- factor(SI_yearly_r$project, levels = c("2", "1"))
+# full palette (all five prey fields); ties (no single predominant zone) in grey and labelled
+# "unknown", as in the other figures
+labels_na <- function(b) ifelse(is.na(b), "unknown", labels[as.character(b)])
+HP_yearlySI_sh<-ggplot(SI_yearly_r, aes(x =ID_project , y = Ref_Year, fill = predominant_biotic_zone)) +
+  geom_tile(color = "black", linewidth = 0.05) +  # Use tiles for the heatmap
+  scale_fill_manual(values = setNames(ClusterPalette_ge(5), 1:5), name= "Prey Field", labels= labels_na,
+                    na.value = "grey80", drop = FALSE) +
+  facet_wrap(~project,labeller = labeller(project = c("1" = "Eastern Gulf", "2" = "Western Gulf")), scales = "free_x", nrow = 2)+
+  labs(
+    y = "Reference Period",
+    x = "Individual"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_blank(),
+    text = element_text(size = 12))
+HP_yearlySI_sh
+png(paste0(out_dir, "HP_yearlySI_sh_",TH,".png"), width = 9, height = 6, units = "in", res = 600)
+print(HP_yearlySI_sh)  # Explicitly print the ggplot object
+dev.off()
+
+pdf(paste0(out_dir, "HP_yearlySI_sh_", TH, ".pdf"), width = 9, height = 6)
+print(HP_yearlySI_sh)
+dev.off()
+
+SI_yearly_r$project <- factor(SI_yearly_r$project, levels = c("1", "2"))
+SI_yearly_r<-SI_yearly_r %>% 
+  dplyr::mutate(SI_sh_res= 1-(SI_sh/max(SI_yearly_r$SI_sh)))
+ggplot(SI_yearly_r, aes(x =ID_project , y = Ref_Year, fill = predominant_biotic_zone)) +
+  geom_tile(color = "black", linewidth = 0.05) +  # , alpha =SI_yearly_r$SI_sh_res
+  scale_fill_manual(values = setNames(ClusterPalette_ge(5), 1:5), name= "Prey Field", labels = labels_na, na.value = "grey80", drop = FALSE) +
+  facet_wrap(~project,labeller = labeller(project = c("1" = "Eastern Gulf", "2" = "Western Gulf")), scales = "free_x", nrow = 2)+
+  labs(
+    title = "Preferred Prey Field by Individual",
+    y = "Reference Year",
+    x = "Individual"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_blank(),
+    text = element_text(size = 12)
+    
+  )
+
+
+# Line plots
+ggplot(SI_yearly_r, aes(x = Ref_Year, y = Class_sim, group = ID_project, color = Class_sim)) +
+  geom_line(size = 0.8, alpha = 0.8) +  # Add lines connecting points
+  geom_point(size = 2, position = position_jitter(width = 0.2, height = 0.2), alpha = 0.2) +  # Scatter points
+  scale_color_manual(values = c(ClusterPalette_ge(5), "grey"), drop = F) +  # Color points by Class_psi
+  facet_wrap(~sex + project, nrow = 1) +  # Facet by sex and project
+  labs(
+    title = "Line Plot of Class_psi by Ref_Year and Class_sim",
+    x = "Year",
+    y = "Class_sim"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    text = element_text(size = 12),
+    panel.grid = element_blank()
+  )
+
+ggplot(SI_yearly_r, aes(x = Ref_Year, y = Class_sh, group = ID_project, color = Class_sh)) +
+  geom_line(size = 0.8, alpha = 0.8) +  # Add lines connecting points
+  geom_point(size = 2, position = position_jitter(width = 0.2, height = 0.2), alpha = 0.2) + # Scatter points
+  scale_color_manual(values = setNames(c(ClusterPalette_ge(5), "grey"), c(1:5, "none")), drop = FALSE) +  # Color points by Class_psi
+  facet_wrap(~sex + project, nrow = 1) +  # Facet by sex and project
+  labs(
+    title = "Line Plot of Class_psi by Ref_Year and Class_sh",
+    x = "Year",
+    y = "Class_sim"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    text = element_text(size = 12),
+    panel.grid = element_blank()
+  )
+
+ggplot(SI_yearly_r, aes(x = Ref_Year, y = SI_sh, group = ID_project, color = Class_sh)) +
+  geom_smooth(aes(group=ID_project ), method = "lm", se = F, size = 0.5, alpha = 0.2) +  # Add lines connecting points
+  geom_point(size = 2, position = position_jitter(width = 0.2, height = 0.2), alpha = 0.2) + # Scatter points
+  scale_color_manual(values = setNames(c(ClusterPalette_ge(5), "grey"), c(1:5, "none")), drop = FALSE) +  # Color points by Class_psi
+  facet_wrap(~project, nrow = 1) +  # Facet by sex and project
+  labs(
+    title = "Line Plot of SI_Sh",
+    x = "Year",
+    y = "S"
+  ) +
+  ylim(0,0.5)+
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    text = element_text(size = 12),
+    panel.grid = element_blank()
+  )
+
+ggplot(SI_yearly_r, aes(x = factor(Ref_Year), fill = factor(predominant_biotic_zone))) +
+  geom_bar() +  # Creates the bar plot
+  scale_fill_manual(values = setNames(ClusterPalette_ge(5), 1:5), na.value = "grey80")+  # Customize colors
+  labs(
+    title = "Number of Individuals by Year",
+    x = "Reference Year",
+    y = "Count",
+    fill = "Prey Field"
+  ) +facet_wrap(~project, nrow = 1)+
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    text = element_text(size = 12)
+  )
+
+
+```
+#### 9.4 Transitions between reference periods
+
+Does an individual's predominant prey field in one reference period predict its predominant prey field in the next period it was observed?
+
+For every individual we pair each period with the previous period in which it had an assigned predominant zone (periods with a tie are left out). We call a pair a "stay" when the zone is the same and a "switch" when it differs. **Fidelity** is the proportion of stays.
+
+The chi-square test of current vs previous zone treats repeated transitions of the same individual as independent, and its expectation ignores the fact that prey field availability changes between maps. So we use a permutation null instead: within each gulf × reference period, predominant zones are shuffled among the individuals observed in that period. This keeps each period's zone composition and the observation structure, and breaks only the link between an individual's zones across periods. Fidelity above the null means individuals keep their prey field more often than expected from the zone composition alone.
+
+```{r transition functions}
+library(purrr)
+ref_years <- c(2002, 2010, 2014, 2016, 2021)
+
+# Predominant zone per individual x reference period.
+# min_n: minimum foraging sightings in the period; one_per_day: keep one sighting per individual per day
+yearly_assign <- function(dl, min_n = 5, one_per_day = FALSE) {
+  if (one_per_day) dl <- dl %>% group_by(Date, ID_project) %>% slice(1) %>% ungroup()
+  dl %>% dplyr::count(ID_project, Ref_Year, biotic_zone) %>%
+    complete(nesting(ID_project, Ref_Year), biotic_zone, fill = list(n = 0)) %>%
+    group_by(ID_project, Ref_Year) %>%
+    dplyr::summarise(yearly_count = sum(n),
+                     p_max = max(n) / sum(n),
+                     is_tie = sum(n == max(n)) > 1,
+                     predominant_biotic_zone = ifelse(is_tie, NA_character_,
+                                                      as.character(biotic_zone[which.max(n)])),
+                     counts = list(setNames(n, biotic_zone)), .groups = "drop") %>%
+    filter(yearly_count >= min_n) %>%
+    left_join(ind_inf_lon, by = "ID_project")
+}
+
+# Bootstrap support: share of B resamples (same n sightings) that give the same predominant zone
+add_support <- function(ya, B = 500) {
+  ya$support <- map2_dbl(ya$counts, ya$predominant_biotic_zone, function(cn, z) {
+    if (is.na(z)) return(NA_real_)
+    sims <- rmultinom(B, sum(cn), cn / sum(cn))
+    win <- apply(sims, 2, function(x) { m <- which(x == max(x)); if (length(m) > 1) NA else names(cn)[m] })
+    mean(win %in% z)
+  })
+  ya
+}
+
+make_transitions <- function(ya) {
+  ya %>% filter(!is.na(predominant_biotic_zone)) %>%
+    arrange(ID_project, Ref_Year) %>% group_by(ID_project) %>%
+    dplyr::mutate(zone_prev = lag(predominant_biotic_zone),
+                  year_prev = lag(Ref_Year),
+                  support_prev = if ("support" %in% names(.)) lag(support) else NA_real_) %>%
+    ungroup() %>% filter(!is.na(zone_prev)) %>%
+    dplyr::mutate(stay = as.integer(predominant_biotic_zone == zone_prev),
+                  pair = paste0(year_prev, "->", Ref_Year),
+                  consecutive = match(Ref_Year, ref_years) - match(year_prev, ref_years) == 1,
+                  involves_2014 = Ref_Year == 2014 | year_prev == 2014)
+}
+
+# Permutation test of fidelity (zones shuffled among individuals within gulf x period)
+perm_fidelity <- function(ya, n_perm = 9999, by_pair = FALSE) {
+  ya <- filter(ya, !is.na(predominant_biotic_zone))
+  keys <- if (by_pair) c("project", "pair") else "project"
+  stat <- function(tr) tr %>% group_by(across(all_of(keys))) %>%
+    dplyr::summarise(f = mean(stay), n = n(), .groups = "drop")
+  obs <- stat(make_transitions(ya))
+  nul <- map_dfr(seq_len(n_perm), function(i) {
+    ya %>% group_by(project, Ref_Year) %>%
+      dplyr::mutate(predominant_biotic_zone = sample(predominant_biotic_zone)) %>%
+      ungroup() %>% make_transitions() %>% stat()
+  })
+  nul %>% group_by(across(all_of(keys))) %>%
+    dplyr::summarise(f_null = mean(f), null_lo = quantile(f, .025), null_hi = quantile(f, .975),
+                     f_null_vec = list(f), .groups = "drop") %>%
+    right_join(obs, by = keys) %>% rowwise() %>%
+    dplyr::mutate(p_perm = (sum(f_null_vec >= f) + 1) / (n_perm + 1)) %>% ungroup() %>%
+    dplyr::select(-f_null_vec) %>% dplyr::rename(fidelity_obs = f) %>%
+    relocate(n, .after = all_of(keys))
+}
+```
+
+```{r transitions}
+set.seed(42)
+ya5 <- add_support(yearly_assign(data_lon, min_n = 5))   # same threshold as 9.2
+tr5 <- make_transitions(ya5)
+
+tr5 %>% group_by(project) %>%
+  dplyr::summarise(n_ind = n_distinct(ID_project), n_transitions = n(), fidelity = mean(stay))
+
+# Transition matrices (rows = previous zone, columns = current zone)
+for (g in 1:2) {
+  cat("\n", c("Eastern", "Western")[g], "Gulf\n")
+  print(with(filter(tr5, project == g), table(previous = zone_prev, current = predominant_biotic_zone)))
+}
+
+# Chi-square as in the original 9.4 (kept for comparison; assumes independent transitions)
+for (g in 1:2) {
+  x <- filter(tr5, project == g)
+  print(chisq.test(x$predominant_biotic_zone, x$zone_prev, simulate.p.value = TRUE, B = 5000))
+}
+
+# Permutation test
+# Main result: overall fidelity per gulf vs. the permutation null (one test per gulf)
+fid_overall <- perm_fidelity(ya5)
+fid_overall
+# Descriptive: fidelity per pair of reference periods (SI); pairs with fewer than 5 transitions
+# are dropped and p-values are Holm-corrected for the number of pairs tested
+fid_pair <- perm_fidelity(ya5, by_pair = TRUE) %>%
+  filter(n >= 5) %>%
+  dplyr::mutate(p_holm = p.adjust(p_perm, method = "holm"))
+print(fid_pair, n = 30)
+
+# Transition flows for plotting
+# colour = share of all transitions of the subpopulation, so that rare transitions
+# (e.g. a single E -> A in the western gulf) appear pale
+trans_plot <- tr5 %>%
+  dplyr::count(project, zone_prev, predominant_biotic_zone) %>%
+  group_by(project) %>% dplyr::mutate(prop = n / sum(n)) %>% ungroup() %>%
+  dplyr::mutate(project = factor(project, levels = c(2, 1)))   # western gulf first
+
+ggplot(trans_plot, aes(x = predominant_biotic_zone, y = zone_prev, fill = prop)) +
+  geom_tile(color = "grey70", linewidth = 0.3) +   # grey outline keeps rare (near-white) transitions visible
+  geom_text(aes(label = n, colour = prop > 0.3), size = 3, show.legend = FALSE) +   # white numbers on dark tiles
+  scale_colour_manual(values = c("FALSE" = "black", "TRUE" = "white")) +
+  scale_fill_gradient(low = "white", high = "#260C51", name = "Share of\ntransitions", limits = c(0, 0.6),
+                      labels = function(x) paste0(100 * x, "%")) +
+  scale_x_discrete(labels = labels) + scale_y_discrete(labels = labels) +
+  facet_wrap(~project, labeller = labeller(project = c("1" = "Eastern Gulf", "2" = "Western Gulf")), scales = "free") +
+  labs(x = "Prey field (current period)", y = "Prey field (previous period)") +
+  theme_minimal()
+```
+
+#### 9.5 What explains prey field switches? Prey field change under the foraging locations
+
+For each transition we calculate the **map change**: the proportion of the individual's foraging locations in the earlier period whose 500 m cell was assigned to a different prey field in the later map (maps thresholded at TH as in Fig. 1; only cells assigned in both maps). We then model whether the predominant prey field was retained with a Bayesian GLMM per gulf:
+
+`retained ~ map change + log(sightings, earlier period) + log(sightings, later period) + survey effort at the earlier locations + (1 | individual)`
+
+and compare it by LOO with a null model containing only the nuisance covariates (sightings and effort), as for the other models in the paper. Survey effort at the earlier locations is the mean number of surveys in the individual's earlier foraging cells during the later reference period (effort rasters `EffortMaps/X<year>.tif`, summed per reference period). Continuous predictors are standardised; the effect of map change is reported as the odds ratio per 10 percentage points of change.
+
+
+```{r map change and effort}
+library(brms)
+# Prey field maps per reference period, thresholded by assignment probability (as in Fig. 1).
+# Needed here because the metadata only hold the prey field of each survey's own reference period (biotic_zone);
+# map change needs the prey field of the same cells in the later map.
+pf_maps <- terra::rast(c(paste0("../data/maps/prey_fields_2002_2016/predicted_clusters_ge_", c(2002, 2010, 2014, 2016), ".tif"),
+                         "../data/maps/prey_fields_2021/predicted_clusters_ge.tiff"))
+pf_maxprob <- terra::rast(c(paste0("../data/maps/prey_fields_2002_2016/MaxProb_ge_", c(2002, 2010, 2014, 2016), ".tiff"),
+                            "../data/maps/prey_fields_2021/MaxProb_ge.tiff"))
+pf_vals <- terra::values(pf_maps); pf_vals[terra::values(pf_maxprob) < TH] <- NA
+colnames(pf_vals) <- ref_years
+
+# Survey effort per 500 m cell and reference period. The metadata column survey_count is the same effort map value,
+# but only for cells and years in which the individual itself was sighted; here we need the effort of the later
+# period at the cells used in the earlier period, so the effort maps are read directly.
+eff_files <- list.files("../data/maps/effort", pattern = "^X[0-9]{4}[.]tif$", full.names = TRUE)
+eff <- terra::rast(eff_files); names(eff) <- sub("^X", "", sub("[.]tif$", "", basename(eff_files)))
+stopifnot(terra::compareGeom(eff[[1]], pf_maps[[1]]))
+year_ref <- data %>% distinct(year, Ref_Year)
+eff_period <- sapply(ref_years, function(y) {
+  yrs <- intersect(as.character(year_ref$year[year_ref$Ref_Year == y]), names(eff))
+  rowSums(terra::values(eff[[yrs]]), na.rm = TRUE)
+})
+colnames(eff_period) <- ref_years
+
+# Cell of every foraging survey: raster_cell_id from the behavioural metadata,
+# same 500 m grid as the prey field and effort maps (checked: identical to terra::cellFromXY for all surveys)
+data_lon$cell <- data_lon$raster_cell_id
+
+# Map change, sightings and effort per transition
+tr5 <- tr5 %>%
+  left_join(dplyr::select(ya5, ID_project, year_prev = Ref_Year, n_sight_prev = yearly_count), by = c("ID_project", "year_prev")) %>%
+  dplyr::mutate(stats = pmap(list(ID_project, year_prev, Ref_Year), function(id, yp, yc) {
+    cp <- data_lon$cell[data_lon$ID_project == id & data_lon$Ref_Year == yp]; cp <- cp[!is.na(cp)]
+    a <- pf_vals[cp, as.character(yp)]; b <- pf_vals[cp, as.character(yc)]; ok <- !is.na(a) & !is.na(b)
+    tibble(map_change = if (any(ok)) mean(a[ok] != b[ok]) else NA_real_,
+           old_cells_surveyed_later = mean(eff_period[unique(cp), as.character(yc)] > 0),
+           effort_old_cells_later = mean(eff_period[unique(cp), as.character(yc)]))
+  })) %>% tidyr::unnest(stats)
+
+# Descriptive: fidelity and map change per pair of reference periods
+tr5 %>% group_by(project, pair) %>%
+  dplyr::summarise(n = n(), fidelity = round(mean(stay), 2), mean_map_change = round(mean(map_change, na.rm = TRUE), 2), .groups = "drop") %>%
+  print(n = 30)
+
+# Distribution of map change and fidelity by gulf
+tr5 %>% filter(!is.na(map_change)) %>%
+  dplyr::mutate(change_class = cut(map_change, c(-0.01, 0.1, 0.25, 0.5, 1), labels = c("0-10%", "10-25%", "25-50%", "50-100%"))) %>%
+  group_by(project, change_class) %>% dplyr::summarise(transitions = n(), fidelity = round(mean(stay), 2), .groups = "drop") %>%
+  print(n = 20)
+
+# Bayesian GLMMs per gulf
+pri <- c(prior(normal(0, 1), class = "b"), prior(normal(0, 2), class = "Intercept"), prior(cauchy(0, 1), class = "sd"))
+# 6,000 iterations (2,000 warm-up) and adapt_delta = 0.99, so that all parameters, including the SD of
+# the individual random intercept, meet the criteria of the Methods (ESS > 1,000, Rhat < 1.01)
+fit_switch <- function(f, d) brm(f, data = d, family = bernoulli(), prior = pri, chains = 4, iter = 6000, warmup = 2000,
+                                 cores = 4, seed = 123, refresh = 0, control = list(adapt_delta = 0.99), save_pars = save_pars(all = TRUE))
+# LOO with moment matching for observations with high Pareto k; if moment matching fails (it can with rstan on
+# this machine), refit the model without each problematic observation instead (reloo, exact for those observations)
+add_loo <- function(m) tryCatch(add_criterion(m, "loo", moment_match = TRUE),
+                                error = function(e) { message("moment matching failed, using reloo"); add_criterion(m, "loo", reloo = TRUE) })
+switch_models <- list()
+for (g in 1:2) {
+  d <- tr5 %>% filter(project == g, !is.na(map_change)) %>%
+    dplyr::mutate(z_change = as.numeric(scale(map_change)), z_nprev = as.numeric(scale(log(n_sight_prev))),
+                  z_ncur = as.numeric(scale(log(yearly_count))), z_eff = as.numeric(scale(log1p(effort_old_cells_later))))
+  cat("\n----", c("Eastern", "Western")[g], "gulf:", nrow(d), "transitions,", sum(d$stay == 0), "switches\n")
+  m0 <- add_loo(fit_switch(stay ~ z_nprev + z_ncur + z_eff + (1 | ID_project), d))
+  m1 <- add_loo(fit_switch(stay ~ z_change + z_nprev + z_ncur + z_eff + (1 | ID_project), d))
+  print(loo_compare(m0, m1))
+  print(summary(m1))
+  print(bayes_R2(m1))
+  b10 <- as_draws_df(m1)$b_z_change / sd(d$map_change) * 0.1   # log-odds per 10 percentage points of map change
+  cat(sprintf("OR per 10 percentage points of map change: %.2f (95%% CI %.2f-%.2f); P(effect < 0) = %.3f\n",
+              exp(median(b10)), exp(quantile(b10, 0.025)), exp(quantile(b10, 0.975)), mean(b10 < 0)))
+  switch_models[[g]] <- list(m0 = m0, m1 = m1, data = d)
+}
+
+# Model diagnostics as for the other models of the paper: convergence and effective sample
+# size (criteria: Rhat < 1.01, ESS > 1,000), influential observations (Pareto k > 0.7) and posterior predictive checks
+diag_brms <- function(m, name) {
+  s <- posterior::summarise_draws(as_draws_df(m), "rhat", "ess_bulk", "ess_tail")
+  s <- s[!grepl("^r_|^lp__|^lprior|^z_", s$variable), ]       # population-level parameters and random-effect SD
+  k <- if (is.null(m$criteria$loo)) loo(m)$diagnostics$pareto_k else m$criteria$loo$diagnostics$pareto_k
+  tibble(model = name, n_obs = nobs(m), max_rhat = round(max(s$rhat), 3),
+         min_ess_bulk = round(min(s$ess_bulk)), min_ess_tail = round(min(s$ess_tail)),
+         k_above_0.7 = sum(k > 0.7), k_0.5_to_0.7 = sum(k > 0.5 & k <= 0.7))
+}
+bind_rows(diag_brms(switch_models[[1]]$m0, "Eastern gulf, null"), diag_brms(switch_models[[1]]$m1, "Eastern gulf, map change"),
+          diag_brms(switch_models[[2]]$m0, "Western gulf, null"), diag_brms(switch_models[[2]]$m1, "Western gulf, map change"))
+
+for (g in 1:2) {
+  m1 <- switch_models[[g]]$m1
+  plot(m1, ask = FALSE)                                                          # trace plots and posteriors
+  print(pp_check(m1, type = "bars", ndraws = 200) + ggtitle(c("Eastern gulf", "Western gulf")[g]))           # observed vs. predicted stays/switches
+  print(pp_check(m1, type = "error_binned", ndraws = 9) + ggtitle(c("Eastern gulf", "Western gulf")[g]))     # binned residuals (binary response)
+}
+
+# Plot: fidelity by period pair vs permutation null, coloured by mean map change under the foraging locations
+fid_pair_plot <- fid_pair %>%
+  left_join(tr5 %>% group_by(project, pair) %>% dplyr::summarise(map_change = mean(map_change, na.rm = TRUE), .groups = "drop"),
+            by = c("project", "pair")) %>%
+  dplyr::mutate(project = factor(project, levels = c(2, 1), labels = c("Western Gulf", "Eastern Gulf")))
+
+trans_pair_plot <- ggplot(fid_pair_plot, aes(x = pair)) +
+  geom_linerange(aes(ymin = null_lo, ymax = null_hi), linewidth = 4, colour = "grey85") +
+  geom_point(aes(y = f_null), shape = 3, colour = "grey40") +
+  geom_point(aes(y = fidelity_obs, colour = map_change, size = n)) +
+  scale_colour_gradient(low = "#76D7C4", high = "#260C51", limits = c(0, 0.6), name = "Map change\nunder foraging\nlocations") +
+  scale_size_area(max_size = 5, name = "Transitions") +
+  facet_wrap(~project, scales = "free_x") +
+  ylim(0, 1) +
+  labs(x = "Reference period pair", y = "Prey field fidelity (proportion retained)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+trans_pair_plot
+
+png(paste0(out_dir, "Transition_fidelity_by_pair_", TH, ".png"), width = 9, height = 4, units = "in", res = 600)
+print(trans_pair_plot)
+dev.off()
+```
+
+##### Fig. 3: stability heatmap and fidelity per pair of periods
+
+Combines the heatmap of 9.3 (A western, C eastern gulf) with the fidelity per pair of reference periods above (B, D).
+Map change uses the same white-to-red scale as the prey field change maps in Fig. 1E-F.
+
+```{r Fig3 combined, fig.width = 10, fig.height = 7.5}
+hm <- SI_yearly_r %>% ungroup() %>%
+  dplyr::mutate(Ref_Year = factor(Ref_Year, levels = c(2002, 2010, 2014, 2016, 2021)),
+                predominant_biotic_zone = factor(predominant_biotic_zone, levels = 1:5),
+                ID_project = factor(ID_project, levels = unique(ID_project[order(predominant_biotic_zone)])))
+
+fid <- fid_pair %>%    # pairs with >= 5 transitions, as in SI Table S3
+  left_join(tr5 %>% group_by(project, pair) %>%
+              dplyr::summarise(map_change = mean(map_change, na.rm = TRUE), .groups = "drop"),
+            by = c("project", "pair"))
+
+# panels
+heat_panel <- function(g, title) {
+  ggplot(filter(hm, project == g), aes(x = ID_project, y = Ref_Year, fill = predominant_biotic_zone)) +
+    geom_tile(color = "black", linewidth = 0.05, show.legend = TRUE) +   # show.legend: keep a key for prey fields absent in one gulf
+    scale_fill_manual(values = setNames(ClusterPalette_ge(5), 1:5), name = "Prey Field", labels = labels_na,
+                      na.value = "grey80", drop = FALSE) +
+    scale_y_discrete(drop = FALSE) +
+    labs(title = title, y = "Reference Period", x = "Individual") +
+    theme_minimal() +
+    theme(axis.text.x = element_blank(), text = element_text(size = 12),
+          plot.title = element_text(size = 11, hjust = 0.5))
+}
+
+fid_panel <- function(g) {
+  ggplot(filter(fid, project == g), aes(x = pair)) +
+    geom_linerange(aes(ymin = null_lo, ymax = null_hi), linewidth = 3, colour = "grey85") +
+    geom_point(aes(y = f_null), shape = 3, colour = "grey40") +
+    geom_point(aes(y = fidelity_obs, fill = map_change, size = n), shape = 21, colour = "black", stroke = 0.3) +
+    scale_fill_gradient(low = "white", high = "#d60303", limits = c(0, 0.6), breaks = c(0, 0.2, 0.4, 0.6),
+                        labels = function(x) paste0(100 * x, "%"), name = "Map change",
+                        guide = guide_colourbar(barwidth = unit(0.35, "cm"), barheight = unit(3, "cm"), title.position = "top",
+                                                frame.colour = "black", ticks.colour = "black")) +
+    scale_size_area(max_size = 4, limits = c(0, 65), breaks = c(10, 30, 60), name = "Transitions") +
+    scale_x_discrete(labels = function(x) sub("->", "→", x)) +
+    scale_y_continuous(limits = c(0, 1), breaks = c(0, 0.5, 1)) +
+    labs(x = "Reference period pair", y = "Fidelity") +
+    theme_minimal() +
+    theme(text = element_text(size = 12), axis.text.x = element_text(angle = 45, hjust = 1, size = 8))
+}
+
+# layout: prey field legend under the heatmaps (A, C); transitions and map change legends to the right of B and D
+no_leg <- theme(legend.position = "none")
+# cowplot::get_legend() returns an empty legend with ggplot2 >= 3.5, so take the guide box directly
+get_leg <- function(p, pos) cowplot::get_plot_component(p, paste0("guide-box-", pos), return_all = TRUE)
+leg_text <- theme(legend.title = element_text(size = 10), legend.text = element_text(size = 9))
+leg_heat <- get_leg(heat_panel(1, "") + leg_text + theme(legend.position = "bottom") +
+                      guides(fill = guide_legend(nrow = 1)), "bottom")
+leg_fid  <- get_leg(fid_panel(1) + leg_text + theme(legend.position = "right", legend.box.just = "left"), "right")
+# rows aligned at the top only, so the heatmap's "Individual" label stays close to its axis
+row_plot <- function(g, title, tags) plot_grid(heat_panel(g, title) + no_leg, fid_panel(g) + no_leg,
+                                               rel_widths = c(3, 1), labels = tags, label_size = 10,
+                                               align = "h", axis = "t")
+panels <- plot_grid(row_plot(2, "Western Gulf", c("A", "B")),
+                    row_plot(1, "Eastern Gulf", c("C", "D")),
+                    plot_grid(leg_heat, NULL, rel_widths = c(3, 1)),
+                    ncol = 1, rel_heights = c(1, 1, 0.12))
+fig4 <- plot_grid(panels, leg_fid, rel_widths = c(1, 0.12)) +
+  theme(plot.background = element_rect(fill = "white", colour = NA))
+fig4
+
+png(paste0(out_dir, "Fig3_stability_combined_", TH, ".png"), width = 10, height = 7.5, units = "in", res = 600)
+print(fig4)
+dev.off()
+cairo_pdf(paste0(out_dir, "Fig3_stability_combined_", TH, ".pdf"), width = 10, height = 7.5)   # cairo: pdf() cannot draw the arrows in the period labels
+print(fig4)
+dev.off()
+```
+
+#### 9.6 Did the animals move, or did the map change?
+
+A switch can happen because an individual foraged in different places, or because the places it kept using were classified as a different prey field in the new map. For each switch we relabel the individual's sightings in the current period with the prey field the same 500 m cell had in the previous period's map. If this counterfactual predominant zone equals the previous zone, the switch is attributed to the **map changing**; otherwise to the animal **moving**. Switches where fewer than 50% of sightings fall in assigned cells of the previous map are left **unresolved**.
+
+To check that "moved" switches are not an artefact of survey effort (boats no longer surveying the old foraging area), we compare the share of the individual's earlier foraging cells that were surveyed in the later period between individuals that stayed, switches due to map change, and switches due to moving.
+
+```{r transitions map change}
+switch_cause <- tr5 %>% filter(stay == 0) %>%
+  dplyr::select(ID_project, project, Ref_Year, year_prev, zone_prev, predominant_biotic_zone, involves_2014) %>%
+  left_join(dplyr::select(data_lon, ID_project, Ref_Year, cell),
+            by = c("ID_project", "Ref_Year"), relationship = "many-to-many") %>%
+  dplyr::mutate(zone_oldmap = as.character(pf_vals[cbind(cell, match(as.character(year_prev), colnames(pf_vals)))])) %>%
+  group_by(ID_project, project, Ref_Year, year_prev, zone_prev, predominant_biotic_zone, involves_2014) %>%
+  dplyr::summarise(coverage = mean(!is.na(zone_oldmap)),
+                   cf_zone = {
+                     t <- table(zone_oldmap)
+                     if (length(t) == 0 || sum(t == max(t)) > 1) NA_character_ else names(t)[which.max(t)]
+                   }, .groups = "drop") %>%
+  dplyr::mutate(cause = case_when(coverage < 0.5 | is.na(cf_zone) ~ "unresolved",
+                                  cf_zone == zone_prev ~ "map changed (same places)",
+                                  TRUE ~ "moved (different places)"))
+
+# Switches by cause, per gulf
+switch_cause %>% dplyr::count(project, cause) %>%
+  group_by(project) %>% dplyr::mutate(prop = round(n / sum(n), 2))
+
+# Survey effort check: were the earlier foraging cells still surveyed in the later period?
+tr5 %>% left_join(dplyr::select(switch_cause, ID_project, Ref_Year, cause), by = c("ID_project", "Ref_Year")) %>%
+  dplyr::mutate(cause = ifelse(stay == 1, "stayed", cause)) %>%
+  group_by(project, cause) %>%
+  dplyr::summarise(n = n(), median_share_old_cells_surveyed = round(median(old_cells_surveyed_later), 2), .groups = "drop")
+
+ggplot(switch_cause, aes(x = factor(project, levels = c(2, 1), labels = c("Western Gulf", "Eastern Gulf")), fill = cause)) +
+  geom_bar(position = "fill") +
+  scale_fill_manual(values = c("map changed (same places)" = "#76D7C4",
+                               "moved (different places)" = "#260C51",
+                               "unresolved" = "grey80"), name = NULL) +
+  labs(x = NULL, y = "Proportion of switches") +
+  theme_minimal()
+```
+
+#### 9.7 Robustness
+
+1. **Minimum number of sightings per reference period** (3, 5, 8, 10, 15, 20), with and without restricting to one sighting per individual per day.
+2. **Reliability of the assignments**: bootstrap support (resampling the individual's sightings within a period) and the analysis restricted to assignments with ≥ 80% support at both ends of a transition.
+3. **Gaps between periods**: transitions are formed with the previous period with an assignment, so periods can be skipped. We repeat the fidelity test with consecutive periods only, and add the gap length to the map-change model.
+
+```{r sensitivity min sightings}
+set.seed(42)
+sens_grid <- expand_grid(min_n = c(3, 5, 8, 10, 15, 20), one_per_day = c(FALSE, TRUE))
+
+sens <- pmap_dfr(sens_grid, function(min_n, one_per_day) {
+  ya <- yearly_assign(data_lon, min_n, one_per_day)
+  tr <- make_transitions(ya)
+  tr %>% group_by(project) %>%
+    dplyr::summarise(n_ind = n_distinct(ID_project), switchers = n_distinct(ID_project[stay == 0]), .groups = "drop") %>%
+    left_join(perm_fidelity(ya, n_perm = 999), by = "project") %>%
+    dplyr::mutate(min_n = min_n, one_per_day = one_per_day, .before = 1)
+})
+print(sens %>% dplyr::mutate(across(where(is.double), ~ round(.x, 3))), n = 40)
+write.csv(sens, paste0(out_dir, "Transition_sensitivity_TH", TH, ".csv"), row.names = FALSE)
+
+# How reliable are the yearly assignments?
+ya5 %>%
+  dplyr::mutate(n_bin = cut(yearly_count, c(4, 7, 10, 15, 20, 30, Inf))) %>%
+  group_by(n_bin) %>%
+  dplyr::summarise(n = n(), median_support = median(support, na.rm = TRUE),
+                   prop_support_lt_0.8 = mean(support < 0.8, na.rm = TRUE))
+
+# Same-day pseudo-replication: individual-periods with >= 5 sightings but < 5 distinct days
+data_lon %>% group_by(ID_project, Ref_Year) %>%
+  dplyr::summarise(n = n(), days = n_distinct(Date), .groups = "drop") %>%
+  filter(n >= 5) %>% dplyr::summarise(n_id_periods = n(), prop_lt_5_days = mean(days < 5))
+
+# Only well-supported assignments
+tr5 %>% filter(support >= 0.8, support_prev >= 0.8) %>% group_by(project) %>%
+  dplyr::summarise(n = n(), fidelity = mean(stay))
+
+# Plot: observed fidelity and permutation null across thresholds
+sens_plot <- sens %>% filter(!one_per_day) %>%
+  dplyr::mutate(project = factor(project, levels = c(2, 1), labels = c("Western Gulf", "Eastern Gulf"))) %>%
+  ggplot(aes(x = min_n)) +
+  geom_ribbon(aes(ymin = null_lo, ymax = null_hi), fill = "grey85") +
+  geom_line(aes(y = f_null), colour = "grey40", linetype = "dashed") +
+  geom_line(aes(y = fidelity_obs)) +
+  geom_point(aes(y = fidelity_obs)) +
+  geom_text(aes(y = 0.02, label = n), size = 2.5) +
+  facet_wrap(~project) +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(x = "Minimum foraging sightings per reference period",
+       y = "Prey field fidelity",
+       caption = "Grey band: 95% permutation null. Numbers: transitions.") +
+  theme_minimal()
+sens_plot
+
+png(paste0(out_dir, "Transition_sensitivity_", TH, ".png"), width = 9, height = 4, units = "in", res = 600)
+print(sens_plot)
+dev.off()
+```
+
+```{r sensitivity gaps}
+# Fidelity on consecutive reference periods only (null: zones shuffled within gulf x period, as above)
+perm_fidelity_consecutive <- function(ya, n_perm = 999) {
+  ya <- filter(ya, !is.na(predominant_biotic_zone))
+  stat <- function(tr) tr %>% filter(consecutive) %>% group_by(project) %>%
+    dplyr::summarise(f = mean(stay), n = n(), .groups = "drop")
+  obs <- stat(make_transitions(ya))
+  nul <- map_dfr(seq_len(n_perm), function(i) {
+    ya %>% group_by(project, Ref_Year) %>% dplyr::mutate(predominant_biotic_zone = sample(predominant_biotic_zone)) %>%
+      ungroup() %>% make_transitions() %>% stat()
+  })
+  nul %>% group_by(project) %>%
+    dplyr::summarise(f_null = mean(f), null_lo = quantile(f, .025), null_hi = quantile(f, .975), v = list(f), .groups = "drop") %>%
+    right_join(obs, by = "project") %>% rowwise() %>%
+    dplyr::mutate(p_perm = (sum(v >= f) + 1) / (n_perm + 1)) %>% ungroup() %>% dplyr::select(-v) %>% dplyr::rename(fidelity_obs = f)
+}
+set.seed(42)
+tr5 %>% dplyr::mutate(gap = match(Ref_Year, ref_years) - match(year_prev, ref_years)) %>% dplyr::count(project, gap)
+perm_fidelity_consecutive(ya5)
+
+# Map-change model with gap length (eastern gulf)
+d_gap <- switch_models[[1]]$data %>%
+  dplyr::mutate(z_gap = as.numeric(scale(match(Ref_Year, ref_years) - match(year_prev, ref_years))))
+m_gap <- fit_switch(stay ~ z_change + z_gap + z_nprev + z_ncur + z_eff + (1 | ID_project), d_gap)
+print(diag_brms(m_gap, "Eastern gulf, gap length"))   # convergence check
+summary(m_gap)
+b10_gap <- as_draws_df(m_gap)$b_z_change / sd(d_gap$map_change) * 0.1
+cat(sprintf("Eastern gulf, with gap length: OR per 10 percentage points of map change: %.2f (95%% CrI %.2f-%.2f)\n",
+            exp(median(b10_gap)), exp(quantile(b10_gap, 0.025)), exp(quantile(b10_gap, 0.975))))
+```
+
+#### 9.8 Juveniles vs. adults
+
+Did juveniles respond differently to prey field change than adults? Juveniles are defined as younger than 10 years (weaning to age 10; Krzyszczyk et al. 2017) in the earlier period of a transition, using the median age of the individual's foraging surveys in that period. Age is mostly unknown in the western gulf, so the analysis is restricted to the eastern gulf. We add age class and its interaction with map change to the map-change model.
+
+```{r age transitions}
+age_period <- data_lon %>% group_by(ID_project, Ref_Year) %>%
+  dplyr::summarise(age = median(age), .groups = "drop")
+
+d_age <- switch_models[[1]]$data %>%
+  left_join(dplyr::rename(age_period, year_prev = Ref_Year, age_prev = age), by = c("ID_project", "year_prev")) %>%
+  filter(!is.na(age_prev)) %>% dplyr::mutate(juvenile = age_prev < 10)
+
+d_age %>% group_by(juvenile) %>%
+  dplyr::summarise(n = n(), n_ind = n_distinct(ID_project), fidelity = round(mean(stay), 3),
+                   mean_map_change = round(mean(map_change), 2), .groups = "drop")
+
+m_age <- fit_switch(stay ~ z_change * juvenile + z_nprev + z_ncur + z_eff + (1 | ID_project), d_age)
+print(diag_brms(m_age, "Eastern gulf, age interaction"))   # convergence check
+summary(m_age)
+
+# Cause of switches (map changed vs moved) by age class
+switch_cause %>% filter(project == 1) %>%
+  left_join(dplyr::rename(age_period, year_prev = Ref_Year, age_prev = age), by = c("ID_project", "year_prev")) %>%
+  filter(!is.na(age_prev)) %>% dplyr::mutate(juvenile = age_prev < 10) %>%
+  dplyr::count(juvenile, cause) %>%
+  group_by(juvenile) %>% dplyr::mutate(prop = round(n / sum(n), 2))
+```
+
+# 10. Calculate the pairwise niche similarity
+
+The Proportional similarity index (PSi) can also be used as a pairwise measurement. Then the PSi measures the mean pairwise overlap between two individuals i and k:
+
+$$
+PS_i = 1 - 0.5 \sum_j |p_{ij} - p_{kj}| 
+$$
+
+```{r Calculate the pairwise niche similarity}
+
+# Prepare proportions in a wide format
+proportions_ea <- observed_proportions_ea %>%
+  dplyr::select(ID_project, biotic_zone, observed_proportion) %>%
+  spread(key = biotic_zone, value = observed_proportion)
+
+proportions_we <- observed_proportions_we %>%
+  dplyr::select(ID_project, biotic_zone, observed_proportion) %>%
+  spread(key = biotic_zone, value = observed_proportion)
+
+# Convert to a matrix (exclude ID_project)
+prop_matrix_ea <- as.matrix(proportions_ea[, -1])
+rownames(prop_matrix_ea) <- proportions_ea$ID_project
+
+prop_matrix_we <- as.matrix(proportions_we[, -1])
+rownames(prop_matrix_we) <- proportions_we$ID_project
+
+# Function to calculate PSi between two individuals
+calculate_psi <- function(p_i, p_k) {
+  1 - 0.5 * sum(abs(p_i - p_k))
+}
+
+# Pairwise calculation using outer and apply
+psi_matrix_ea <- outer(
+  1:nrow(prop_matrix_ea), 1:nrow(prop_matrix_ea),
+  Vectorize(function(i, k) calculate_psi(prop_matrix_ea[i, ], prop_matrix_ea[k, ]))
+)
+
+psi_matrix_we <- outer(
+  1:nrow(prop_matrix_we), 1:nrow(prop_matrix_we),
+  Vectorize(function(i, k) calculate_psi(prop_matrix_we[i, ], prop_matrix_we[k, ]))
+)
+
+# Add row and column names
+rownames(psi_matrix_ea) <- rownames(prop_matrix_ea)
+colnames(psi_matrix_ea) <- rownames(prop_matrix_ea)
+
+rownames(psi_matrix_we) <- rownames(prop_matrix_we)
+colnames(psi_matrix_we) <- rownames(prop_matrix_we)
+
+
+# Convert to a tidy dataframe (optional)
+psi_pw_ea <- as.data.frame(as.table(psi_matrix_ea))
+colnames(psi_pw_ea) <- c("Individual_i", "Individual_k", "PSi")
+psi_pw_ea <- psi_pw_ea %>%
+  filter(Individual_i != Individual_k) # Remove self-comparisons
+
+
+psi_pw_we <- as.data.frame(as.table(psi_matrix_we))
+colnames(psi_pw_we) <- c("Individual_i", "Individual_k", "PSi")
+psi_pw_we <- psi_pw_we %>%
+  filter(Individual_i != Individual_k) # Remove self-comparisons
+
+write.csv(psi_pw_ea, paste0(out_dir, "psi_pw_ea_TH",TH,"_obs_min10_98_allgrp.csv"))
+write.csv(psi_pw_we, paste0(out_dir, "psi_pw_we_TH",TH,"_obs_min10_98_allgrp.csv"))
+```
+
+## Save workspace
+
+Saves all objects, including the results of section 9 (fid_overall, fid_pair, tr5, switch_models, m_gap, m_age, sensitivity tables), to WS04.RData in the output folder, the workspace loaded in the setup chunk.
+
+```{r save workspace}
+# brms models are not saved: they are refitted in every render and would make the workspace several GB in memory
+# (the render then runs out of memory)
+is_brms <- vapply(ls(), function(x) inherits(get(x), "brmsfit") ||
+                    (is.list(get(x)) && any(vapply(unlist(get(x), recursive = FALSE), inherits, logical(1), "brmsfit"))), logical(1))
+# figures (ggplot/grob objects) and the maps read in section 9.5 are re-created in every render, so they are not saved either
+is_plot <- vapply(ls(), function(x) inherits(get(x), c("gg", "ggplot", "gtable", "grob")), logical(1))
+save(list = setdiff(ls()[!is_brms & !is_plot], c("is_brms", "is_plot", "pf_maps", "pf_maxprob", "eff")),
+     file = ws_file)
+```
